@@ -157,6 +157,22 @@ func CheckOutcome(name, outcome string) error {
 	return fmt.Errorf("telemetry: unknown event %q", name)
 }
 
+// LookupEvent returns a copy of the named event. The boolean reports whether
+// the event is registered. Mutating the returned spec, including its slices and
+// OutcomeLevels map, does not affect the registry.
+func LookupEvent(name string) (EventSpec, bool) {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
+
+	for _, event := range eventRegistry {
+		if event.Name == name {
+			return cloneEvent(event), true
+		}
+	}
+
+	return EventSpec{}, false
+}
+
 // Validate checks the registered catalog for duplicates, malformed names,
 // invalid metric kinds or units, forbidden metric attributes, and incomplete
 // outcome declarations. It returns nil when the catalog is valid.
