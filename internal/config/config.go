@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/sethvargo/go-envconfig/v2"
@@ -75,16 +76,28 @@ func (l nonEmptyLookuper) Lookup(key string) (string, bool) {
 	return value, true
 }
 
-// nameMasterKeyError decodes UNITED_MASTER_KEY with envconfig's own decoder so a
-// malformed value reports the setting name instead of the Go field name.
-func nameMasterKeyError(ctx context.Context, key, _, _, value string) (string, bool, error) {
-	if key != "UNITED_MASTER_KEY" {
-		return value, false, nil
-	}
-
-	var decoded envconfig.Base64Bytes
-	if err := decoded.EnvDecode(ctx, value); err != nil {
-		return value, false, fmt.Errorf("%s: %w", key, err)
+// nameDecodeErrors validates typed values with the same parsers envconfig uses
+// so a malformed value reports the environment variable instead of the Go
+// field name.
+func nameDecodeErrors(ctx context.Context, key, _, _, value string) (string, bool, error) {
+	switch key {
+	case "UNITED_MASTER_KEY":
+		var decoded envconfig.Base64Bytes
+		if err := decoded.EnvDecode(ctx, value); err != nil {
+			return value, false, fmt.Errorf("%s: %w", key, err)
+		}
+	case "UNITED_MASTER_KEY_GENERATION":
+		if _, err := strconv.ParseInt(value, 0, strconv.IntSize); err != nil {
+			return value, false, fmt.Errorf("%s: %w", key, err)
+		}
+	case "UNITED_MAX_STATE_SIZE":
+		if _, err := strconv.ParseInt(value, 0, 64); err != nil {
+			return value, false, fmt.Errorf("%s: %w", key, err)
+		}
+	case "TELEMETRY_ENABLED":
+		if _, err := strconv.ParseBool(value); err != nil {
+			return value, false, fmt.Errorf("%s: %w", key, err)
+		}
 	}
 
 	return value, false, nil
@@ -127,7 +140,7 @@ func readRaw(ctx context.Context) (rawConfig, error) {
 	err := envconfig.Process(ctx, &envconfig.Config{
 		Target:   &raw,
 		Lookuper: nonEmptyLookuper{envconfig.OsLookuper()},
-		Mutators: []envconfig.Mutator{envconfig.MutatorFunc(nameMasterKeyError)},
+		Mutators: []envconfig.Mutator{envconfig.MutatorFunc(nameDecodeErrors)},
 	})
 	if err != nil {
 		return rawConfig{}, fmt.Errorf("config: %w", err)

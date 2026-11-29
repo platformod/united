@@ -264,6 +264,33 @@ func TestLoadRejectsZeroGeneration(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsMalformedTypedValues(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "generation", key: "UNITED_MASTER_KEY_GENERATION", value: "ten"},
+		{name: "max state size", key: "UNITED_MAX_STATE_SIZE", value: "abc"},
+		{name: "telemetry", key: "TELEMETRY_ENABLED", value: "banana"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setEnv(t, serveEnv(map[string]string{tt.key: tt.value}))
+
+			cfg, err := config.Load(context.Background(), config.ModeServe)
+			if err == nil {
+				t.Fatalf("Load() = %+v, want error", cfg)
+			}
+
+			if !strings.Contains(err.Error(), tt.key) {
+				t.Errorf("error %q does not name %s", err, tt.key)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsBadPBEncryption(t *testing.T) {
 	for _, key := range []string{strings.Repeat("a", 31), strings.Repeat("a", 33)} {
 		t.Run(key, func(t *testing.T) {
