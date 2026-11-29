@@ -167,9 +167,8 @@ func Validate() error {
 	return errors.Join(errs...)
 }
 
-// ResetForTest restores the seeded catalog. It exists for tests only and must
-// not be called from production code.
-func ResetForTest() {
+// reset restores the seeded catalog. It exists for tests only.
+func reset() {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 
