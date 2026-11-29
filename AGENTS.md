@@ -57,7 +57,7 @@ Use the narrowest relevant check first, then the broader check when practical:
 - Boot, hooks, migrations, or configuration changes: run `go test ./internal/wire ./internal/migrations`.
 - Lint-sensitive changes: run `golangci-lint run ./...` (`mise run lint`), which includes the domain-core `depguard` rule.
 - Build or release changes: run `mise run build`.
-- Documentation-only changes: run `mise run docs:check` (Markdown lint, strict Hugo build, internal link check), and avoid running infrastructure-dependent tests unnecessarily.
+- Documentation-only changes: run `mise run docs:check` (Markdown lint over `README.md`, `AGENTS.md`, `CONTEXT.md`, `docs/`, and `site/content/`; strict Hugo build; offline link check of the built site and those internal Markdown files), and avoid running infrastructure-dependent tests unnecessarily.
 
 The Terraform integration harness does not run until Slice 2 rewrites it. It will need Docker, Terraform, and LocalStack; never run it against production credentials or resources.
 

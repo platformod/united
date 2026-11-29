@@ -38,6 +38,7 @@ run = [
   "markdownlint-cli2",
   "cd site && hugo --panicOnWarning --printPathWarnings",
   "lychee --no-progress --offline --root-dir site/public site/public",
+  "lychee --no-progress --offline 'docs/**/*.md' README.md AGENTS.md CONTEXT.md",
 ]
 
 [tasks."check:ci"]

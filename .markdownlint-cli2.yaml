@@ -1,8 +1,11 @@
 # Markdown lint configuration for the United documentation.
 #
-# Lint the hand-written Markdown only. Generated trees are ignored below, and
-# `site/public` and `site/resources` are Hugo build output.
+# Lint the hand-written Markdown only, including the load-bearing root files.
+# Generated trees are ignored below, and `site/public` and `site/resources` are
+# Hugo build output.
 globs:
+  - "AGENTS.md"
+  - "CONTEXT.md"
   - "README.md"
   - "docs/**/*.md"
   - "site/content/**/*.md"
