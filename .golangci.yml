@@ -22,6 +22,22 @@ linters:
           list-mode: lax
           allow:
             - $gostd
+        domain-core:
+          list-mode: lax
+          files:
+            - "**/internal/config/**"
+            - "**/internal/apperr/**"
+            - "**/internal/telemetry/**"
+            - "**/internal/crypto/**"
+            - "**/internal/state/**"
+          deny:
+            - pkg: github.com/pocketbase/pocketbase
+              desc: Domain core packages must not import the PocketBase framework.
+          allow:
+            # The sanctioned cipher and random generator (ADR 0002). In lax
+            # mode the longer, more specific allow entry wins over the deny
+            # prefix.
+            - github.com/pocketbase/pocketbase/tools/security
   exclusions:
     generated: lax
     presets:

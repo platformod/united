@@ -25,3 +25,23 @@ United embeds PocketBase v0.40.3 in process. PocketBase owns the only HTTP liste
 - **Keep Gin and add PocketBase beside it.** Rejected: two listeners, two auth models, and a permanent compatibility boundary.
 - **Run PocketBase as a separate service.** Rejected: an internal HTTP hop for credential verification, more deployment surface, and no benefit for a single-writer system.
 - **Develop on a long-lived `replatform` branch.** Rejected: drift, a big-bang review, and a late integration risk. Incremental green slices on `main` are cheaper, and v1 remains recoverable from its branch and tags.
+
+## Replatform boundaries
+
+The decision above stands unchanged. These boundaries are recorded separately because every implementation slice depends on them, and because the repository changes they cause are visible outside the code.
+
+### One embedded process owns the listener and `/api`
+
+`united serve` starts exactly one PocketBase process. That process owns the HTTP listener, the entire `/api` namespace, and the dashboard. United registers its Terraform routes on PocketBase's router; it never opens a second listener and never proxies `/api` to another process.
+
+### The domain core stays free of the PocketBase framework
+
+The `config`, `apperr`, `telemetry`, `crypto`, and `state` packages do not import `github.com/pocketbase/pocketbase`. Only the adapters and the composition root do. ADR 0002 records the single exception: `internal/crypto` may use PocketBase's pure-Go `tools/security` package for its cipher.
+
+### v1 source is removed in Slice 1
+
+The Gin/S3/Redis implementation is deleted from `main` in the first slice rather than kept behind a build tag, a feature flag, or a compatibility package. It survives only in the `version-0.1x` branch, its tags, and its releases, which remain buildable and are the recovery path for v0.1.x operators.
+
+### The replatform ships as `v0.2.0`
+
+The replatform is one release, `v0.2.0`, cut from `main` after the data-plane slice passes its gate. There is no v0.1-to-v0.2 dual-run, no parallel maintenance line, and no documentation version switcher until that release exists.

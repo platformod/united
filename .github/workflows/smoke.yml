@@ -1,0 +1,48 @@
+name: smoke
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions: read-all
+
+jobs:
+  smoke:
+    name: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Setup mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4  # v5.4.0
+        with:
+          version: 2026.11.14
+          install: true
+      - name: Build
+        run: mise run build
+      - name: Boot and check health
+        run: |
+          set -euo pipefail
+
+          export UNITED_MASTER_KEY="$(openssl rand -base64 32)"
+          export UNITED_PB_ENCRYPTION="$(openssl rand -hex 16)"
+          export UNITED_DATA_DIR="$RUNNER_TEMP/pb_data"
+          export UNITED_LISTEN_ADDR="127.0.0.1:18090"
+
+          ./dist/united serve >"$RUNNER_TEMP/united.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18090/api/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+
+          cat "$RUNNER_TEMP/united.log"
+          exit 1
+      - name: Assert migration schema
+        run: go test ./internal/migrations

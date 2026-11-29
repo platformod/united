@@ -1,26 +1,21 @@
-.PHONY: help
+.PHONY: help run runtime setup-localstack down build test
 .DEFAULT_GOAL := help
 .SHELLFLAGS := -c
 .SHELL := bash
 
-AWS_PROFILE ?= localstack
-export AWS_PROFILE
-
 run = ~/go/bin/air
-ifdef CI
-	run = ./dist/united &
-endif
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
 
-runtime: ## Run Docker deps
+runtime: ## Run Docker dependencies (LocalStack)
 	docker compose up --quiet-pull -d
-	sleep 2
 
-setup-localstack: ## Setup up localstack
-	aws s3 ls united-test || aws s3 mb s3://united-test
-	aws kms list-aliases | jq '.Aliases[] | select(.AliasName=="alias/united-test")' | grep united-test || aws kms create-alias --alias-name alias/united-test --target-key-id $$(aws kms create-key | jq -r '.KeyMetadata.KeyId') | cat
+setup-localstack: ## Create the LocalStack S3 bucket and KMS alias
+	docker compose up --quiet-pull -d localstack
+	sleep 2
+	AWS_PROFILE=localstack aws s3 ls united-test >/dev/null 2>&1 || AWS_PROFILE=localstack aws s3 mb s3://united-test
+	AWS_PROFILE=localstack aws kms list-aliases | jq '.Aliases[] | select(.AliasName=="alias/united-test")' | grep united-test || AWS_PROFILE=localstack aws kms create-alias --alias-name alias/united-test --target-key-id $$(AWS_PROFILE=localstack aws kms create-key | jq -r '.KeyMetadata.KeyId') | cat
 
 down: ## Down compose
 	docker compose down
@@ -28,8 +23,10 @@ down: ## Down compose
 build:
 	mise run build
 
-run: build runtime setup-localstack  ## Run united devmode
-	DEV="true" BUCKET="united-test" KEY_ARN="alias/united-test" AUTH_URL="http://localhost:8085/united-test" $(run)
+run: ## Run united in dev mode with generated secrets
+	UNITED_MASTER_KEY="$$(openssl rand -base64 32)" \
+	UNITED_PB_ENCRYPTION="$$(openssl rand -hex 16)" \
+	$(run)
 
-test: ## Run tests in tests/ dir
-	$(MAKE) -C tests
+test: ## Run Go tests
+	go test ./...

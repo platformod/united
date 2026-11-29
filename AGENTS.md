@@ -2,25 +2,28 @@
 
 ## Project
 
-United is a multitenant Terraform HTTP backend designed to run alongside Atlantis. It stores Terraform state in encrypted S3 objects, coordinates state locks with Redis, and can validate HTTP Basic Auth credentials through an external service.
+United is a multitenant Terraform HTTP backend designed to run alongside Atlantis. One embedded PocketBase process owns group authentication, encrypted and versioned Terraform state, lock leases, audit, cleanup, and telemetry. The process is replatforming from a Gin/S3/Redis service; until the replatform finishes, `/api` is live and the Terraform `/state` routes are not.
 
-Treat state paths, authentication, encryption, and locking as security- and data-sensitive behavior. Preserve Terraform's HTTP backend contract when changing the state endpoints.
+Treat state paths, authentication, encryption, key identity, and locking as security- and data-sensitive behavior. Preserve Terraform's HTTP backend contract when the state endpoints return in Slice 2.
 
-The repository is replatforming to an embedded PocketBase server. Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/pocketbase-replatform.md) and the architecture decisions in [`docs/adr/`](docs/adr/).
+Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/pocketbase-replatform.md), the architecture decisions in [`docs/adr/`](docs/adr/), and [`CONTEXT.md`](CONTEXT.md).
 
 ## Repository map
 
-- `main.go` — loads environment configuration, builds the Gin server, registers middleware and routes.
-- `config.go` — environment-backed runtime configuration and Terraform lock payload types.
-- `middlewares.go` — S3/Redis setup, Basic Auth validation, and S3 key/path construction.
-- `handlers.go` — Terraform state `GET`, `POST`, `DELETE`, `LOCK`, and `UNLOCK` handlers.
-- `util.go` — shared AWS and Redis client helpers.
-- `tests/` — Terraform-based end-to-end test harness.
-- `docker-compose.yml` — local Redis, LocalStack, and nginx dependencies.
-- `Makefile` — development, build, dependency, and test entry points.
-- `.github/workflows/` — pull-request automation for linting, pre-commit checks, and Terraform tests.
-- `docs/` — internal-facing documentation: `docs/plans/` (implementation plans), `docs/adr/` (architecture decisions), `docs/research/` (research findings), `docs/agents/` (agent conventions), and `docs/releases/` (per-release acceptance records). These are working documents, not user-facing docs; product documentation will live under `site/`.
-- `dist/` and `tmp/` — generated/local workspace content; do not treat them as source.
+- `cmd/united/main.go` — process entry point. Builds PocketBase with `DefaultDataDir` and `DefaultEncryptionEnv`, adds `serve`, `superuser`, and `migrate`, and loads serve configuration and telemetry inside the serve command's `PreRunE`.
+- `internal/wire/` — composition root. `wire.Register` binds the startup key gate to `OnServe` and telemetry shutdown to `OnTerminate`; it imports `internal/migrations` for its side effect.
+- `internal/config/` — environment-backed runtime configuration and mode checks (`ModeServe`, `ModeCommand`).
+- `internal/apperr/` — closed error classes and safe/unsafe error wrapping.
+- `internal/telemetry/` — optional OpenTelemetry setup, the stdout JSON logger, event envelopes, and attribute redaction.
+- `internal/crypto/` — master key parsing, the key sentinel, group data keys, and state envelope helpers.
+- `internal/state/` — state names, lifecycle, retention, and lock lease rules.
+- `internal/migrations/` — hand-written PocketBase domain schema and migration tests.
+- `tests/` — Terraform end-to-end harness. It is rewritten in Slice 2; `tests/Makefile` fails with a clear message until then.
+- `site/` — Hugo + Hextra user documentation with `go.mod` for the theme module. Build output lives in `site/public/` and `site/resources/`.
+- `docs/` — internal working documents: `plans/`, `adr/`, `research/`, `releases/`, and `agents/`.
+- `.github/workflows/` — pull-request lint (`golangci`, `pre-commit`), tests (`test`), smoke boot (`smoke`), PR title checks, and tag releases (`goreleaser`).
+- `mise.toml`, `Makefile`, `Dockerfile`, `.goreleaser.yaml`, `.air.toml`, `docker-compose.yml` — build and local-development entry points. `docker-compose.yml` keeps LocalStack for the Slice 2 storage tests.
+- `dist/`, `tmp/`, `pb_data/`, `site/public/`, `site/resources/` — generated/local content; do not treat them as source.
 
 ## Development workflow
 
@@ -33,56 +36,56 @@ mise install && mise use
 # Build the binary
 mise run build
 
-# Start Docker dependencies, configure LocalStack, and run with Air
+# Run with hot rebuild and generated development secrets
 make run
 
-# Run the Terraform integration test harness
+# Start or stop optional Docker dependencies (LocalStack)
+make runtime
+make down
+
+# Run the Go test suite
 make test
 ```
 
-`make run` expects Docker, AWS CLI, `jq`, and a configured `localstack` AWS profile. The local defaults use Redis at `localhost:6379`, LocalStack at `localhost:4566`, bucket `united-test`, and KMS alias `alias/united-test`. The test harness uses the Terraform version in mise.toml and its defaults are defined in `tests/Makefile`.
-
-To stop the local dependencies:
-
-```bash
-make down
-```
-
-For a target list, run `make help`.
+`make run` uses Air, which rebuilds `./cmd/united`, runs `united serve`, and inherits a freshly generated `UNITED_MASTER_KEY` and `UNITED_PB_ENCRYPTION`. It does not require AWS, Terraform, or LocalStack. Remove `pb_data/` when you change either secret, because the startup key gate refuses a database whose stored sentinel does not match.
 
 ## Validation
 
 Use the narrowest relevant check first, then the broader check when practical:
 
-- Go source changes: run `gofmt` on changed Go files and run `go test ./...` when Go tests or package behavior are affected.
-- Lint-sensitive changes: run the configured pre-commit hooks; CI also runs `golangci-lint`.
-- HTTP backend, S3, Redis, locking, or authentication changes: start the local services with `make run`, then run `make test`.
-- Documentation-only changes: check Markdown formatting and links, and avoid running infrastructure-dependent tests unnecessarily.
+- Go source changes: run `gofmt` on changed Go files and run `go test ./...`.
+- Boot, hooks, migrations, or configuration changes: run `go test ./internal/wire ./internal/migrations`.
+- Lint-sensitive changes: run `golangci-lint run ./...` (`mise run lint`), which includes the domain-core `depguard` rule.
+- Build or release changes: run `mise run build`.
+- Documentation-only changes: run `mise run docs:check` (Markdown lint over `README.md`, `AGENTS.md`, `CONTEXT.md`, `docs/`, and `site/content/`; strict Hugo build; offline link check of the built site and those internal Markdown files), and avoid running infrastructure-dependent tests unnecessarily.
 
-The Terraform test creates and updates state, pulls state, destroys the test configuration, and checks the resulting S3 contents. It needs Docker, Terraform, AWS CLI, LocalStack, Redis, and the local AWS profile; do not run it against production credentials or resources.
+The Terraform integration harness does not run until Slice 2 rewrites it. It will need Docker, Terraform, and LocalStack; never run it against production credentials or resources.
 
 ## Configuration and security
 
-Configuration is environment-based. Required runtime values are `BUCKET` and `KEY_ARN`; other settings and defaults are defined in `config.go` and documented in `README.md`.
+Configuration is environment-based. Serve mode requires `UNITED_MASTER_KEY` (standard base64 of exactly 32 bytes) and `UNITED_PB_ENCRYPTION` (exactly 32 characters). Defaults and every other setting are defined in `internal/config/config.go` and documented in `README.md`.
 
 When changing configuration or request handling:
 
 - Keep secrets and credentials out of source, logs, issues, and committed test fixtures.
-- Preserve the `BUCKET_PREFIX` and user/group/name key semantics unless the change explicitly includes a state migration plan.
-- Treat `VALIDATE_AUTH=false` as a development/testing fallback, not a production authentication mechanism; its derived key path is not a substitute for external credential validation.
-- Keep S3, KMS, Redis, authentication, and fronting-proxy traffic appropriately isolated and encrypted in deployed environments.
-- Update `README.md`, the Terraform test harness, or both when externally visible behavior changes.
+- Keep `UNITED_MASTER_KEY` and `UNITED_PB_ENCRYPTION` independent and escrowed separately. The first wraps group keys and authenticates the key sentinel; the second encrypts PocketBase `_params` at rest.
+- Never include a master key, sentinel, wrapped key, group key, state document, password, or lock ID in an error, log record, or response.
+- The startup key gate writes the configured `master_key_generation` and a sentinel only on a database with no group keys. It refuses a corruption, generation, or key mismatch. Preserve that fail-closed behavior.
+- PocketBase defaults to `UNITED_PB_ENCRYPTION` through `pocketbase.Config.DefaultEncryptionEnv`; do not reintroduce a serve-scoped `encryptionEnv` flag.
+- Serve mode passes `--encryptionEnv=UNITED_PB_ENCRYPTION`. Development fallbacks must not weaken production authentication or encryption.
+- Update `README.md`, the boot tests, or both when externally visible behavior changes.
 
 ## Working agreements
 
 - Write small, focused, idiomatic Go. Prefer standard-library constructs and PocketBase's existing helpers over new abstractions, and keep each package and file to one clear responsibility.
 - When in doubt, apply the principle of least astonishment: match Terraform's documented HTTP backend behavior, PocketBase's conventions, and the vocabulary in `CONTEXT.md` so a reader or operator is not surprised.
-- Keep It Simple.  Don't overthink or solve for hypothetical problems.
-- Read `CONTEXT.md` and relevant ADRs before making domain or architectural changes; these files may be created lazily and are allowed to be absent.
+- Keep It Simple. Don't overthink or solve for hypothetical problems.
 - Prefer small, focused changes that follow the existing Go and Makefile patterns.
 - If a change alters the repository structure — a new top-level directory, package layout, binary, or generated artifact — update this file in the same change.
 - Preserve the MPL-2.0 license headers in source files.
-- Do not commit generated binaries, local Terraform state, credentials, or dependency caches.
+- Do not commit generated binaries, local PocketBase data, Terraform state, credentials, or dependency caches.
+- Every hook calls `e.Next()` unless it deliberately replaces the framework action; document and test each replacement.
+- Bind cron jobs with stable IDs and never call `RemoveAll`.
 - Use GitHub Issues as the source of work items and interact with them through `gh`; see [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
 - Run research loops in subagents and bring back only the findings, keeping the main session's context focused on decisions and edits.
 - When validation depends on Docker, AWS, Terraform, or external services, report what was and was not run rather than treating a partial check as complete.
