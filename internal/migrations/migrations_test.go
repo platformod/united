@@ -394,6 +394,40 @@ func assertUsersExtension(t *testing.T, app core.App) {
 	assertNilRule(t, "users.deleteRule", users.DeleteRule)
 }
 
+func TestMigrationDownRestoresUsers(t *testing.T) {
+	app, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewTestApp() error = %v", err)
+	}
+	defer app.Cleanup()
+
+	reverted, err := core.NewMigrationsRunner(app, core.AppMigrations).Down(1)
+	if err != nil {
+		t.Fatalf("Down(1) error = %v", err)
+	}
+
+	if !slices.Contains(reverted, "202611210001_schema.go") {
+		t.Fatalf("Down(1) reverted %q, want 202611210001_schema.go", reverted)
+	}
+
+	users := collectionOf(t, app, "users")
+
+	if f := users.Fields.GetByName("disabled"); f != nil {
+		t.Fatalf("users.disabled still present after down: %T", f)
+	}
+
+	assertRule(t, "users.authRule", users.AuthRule, "")
+	assertRule(t, "users.listRule", users.ListRule, "id = @request.auth.id")
+	assertRule(t, "users.viewRule", users.ViewRule, "id = @request.auth.id")
+	assertRule(t, "users.createRule", users.CreateRule, "")
+	assertRule(t, "users.updateRule", users.UpdateRule, "id = @request.auth.id")
+	assertRule(t, "users.deleteRule", users.DeleteRule, "id = @request.auth.id")
+
+	if _, err := app.FindCollectionByNameOrId("groups"); err == nil {
+		t.Fatal("groups collection still exists after down")
+	}
+}
+
 func collectionOf(t *testing.T, app core.App, name string) *core.Collection {
 	t.Helper()
 

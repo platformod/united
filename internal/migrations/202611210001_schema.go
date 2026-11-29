@@ -93,7 +93,7 @@ func down(app core.App) error {
 	}
 
 	users.Fields.RemoveByName("disabled")
-	users.AuthRule = nil
+	users.AuthRule = types.Pointer("")
 	users.ListRule = types.Pointer(selfRule)
 	users.ViewRule = types.Pointer(selfRule)
 	users.CreateRule = types.Pointer("")
