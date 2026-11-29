@@ -8,9 +8,12 @@ import (
 )
 
 // deniedKeys are attribute keys that must never reach a log sink. Matching is
-// exact, so united.state.name survives while the bare state.name does not.
-// state.name is included for consistency with the metric attribute denylist:
-// a state name is a group-scoped identifier, not a safe log field.
+// exact, but group paths are composed before matching: a leaf named id inside a
+// lock group is the key lock.id. Thus united.state.name survives while the bare
+// state.name and the group path state.name do not.
+//
+// state.name is included for consistency with the metric attribute denylist: a
+// state name is a group-scoped identifier, not a safe log field.
 var deniedKeys = map[string]struct{}{
 	"authorization":  {},
 	"password":       {},
@@ -37,8 +40,14 @@ func Redact(key string) bool {
 // wrapped handler. It filters attributes added with WithAttrs and attributes
 // attached to each record, so every sink behind a MultiHandler sees the same
 // redacted record.
+//
+// prefix is the dotted group path established by WithGroup. drop is set once
+// that path, or a group name on it, is denied, so every attribute nested below
+// the denied group is discarded.
 type redactingHandler struct {
-	inner slog.Handler
+	inner  slog.Handler
+	prefix string
+	drop   bool
 }
 
 // Enabled reports whether the wrapped handler handles level.
@@ -50,36 +59,53 @@ func (h redactingHandler) Enabled(ctx context.Context, level slog.Level) bool {
 func (h redactingHandler) Handle(ctx context.Context, record slog.Record) error {
 	filtered := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
 
-	record.Attrs(func(attr slog.Attr) bool {
-		if !Redact(attr.Key) {
-			filtered.AddAttrs(filterAttr(attr))
-		}
+	if !h.drop {
+		record.Attrs(func(attr slog.Attr) bool {
+			if !deniedPath(h.prefix, attr.Key) {
+				filtered.AddAttrs(filterAttr(h.prefix, attr))
+			}
 
-		return true
-	})
+			return true
+		})
+	}
 
 	return h.inner.Handle(ctx, filtered)
 }
 
 // WithAttrs filters attributes before the wrapped handler stores them.
 func (h redactingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return redactingHandler{inner: h.inner.WithAttrs(filterAttrs(attrs))}
+	if h.drop {
+		return h
+	}
+
+	return redactingHandler{
+		inner:  h.inner.WithAttrs(filterAttrs(h.prefix, attrs)),
+		prefix: h.prefix,
+	}
 }
 
 // WithGroup forwards the group unchanged so the wrapped handler keeps its own
-// group semantics.
+// group semantics, but tracks its path so nested attributes are matched against
+// composed denylisted keys.
 func (h redactingHandler) WithGroup(name string) slog.Handler {
-	return redactingHandler{inner: h.inner.WithGroup(name)}
+	path := joinPath(h.prefix, name)
+
+	return redactingHandler{
+		inner:  h.inner.WithGroup(name),
+		prefix: path,
+		drop:   h.drop || Redact(name) || Redact(path),
+	}
 }
 
 // filterAttrs returns a copy of attrs without denylisted keys. Groups are
-// copied and filtered recursively. The input slice is not mutated.
-func filterAttrs(attrs []slog.Attr) []slog.Attr {
+// copied and filtered recursively with their path. The input slice is not
+// mutated.
+func filterAttrs(prefix string, attrs []slog.Attr) []slog.Attr {
 	filtered := make([]slog.Attr, 0, len(attrs))
 
 	for _, attr := range attrs {
-		if !Redact(attr.Key) {
-			filtered = append(filtered, filterAttr(attr))
+		if !deniedPath(prefix, attr.Key) {
+			filtered = append(filtered, filterAttr(prefix, attr))
 		}
 	}
 
@@ -87,11 +113,31 @@ func filterAttrs(attrs []slog.Attr) []slog.Attr {
 }
 
 // filterAttr returns attr unchanged unless it is a group, in which case the
-// group's attributes are filtered recursively.
-func filterAttr(attr slog.Attr) slog.Attr {
+// group's attributes are filtered recursively with the group path.
+func filterAttr(prefix string, attr slog.Attr) slog.Attr {
 	if attr.Value.Kind() == slog.KindGroup {
-		attr.Value = slog.GroupValue(filterAttrs(attr.Value.Group())...)
+		attr.Value = slog.GroupValue(filterAttrs(joinPath(prefix, attr.Key), attr.Value.Group())...)
 	}
 
 	return attr
+}
+
+// deniedPath reports whether key, or the group path formed with prefix, is
+// denylisted. Exact leaf matching still applies so password is denied at every
+// depth, while prefix composition catches composed keys such as lock.id.
+func deniedPath(prefix, key string) bool {
+	if Redact(key) {
+		return true
+	}
+
+	return prefix != "" && Redact(joinPath(prefix, key))
+}
+
+// joinPath appends key to a dotted group path.
+func joinPath(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+
+	return prefix + "." + key
 }

@@ -140,6 +140,7 @@ func TestLoggerUsesMultiHandlerWhenEnabled(t *testing.T) {
 	t.Run("both sinks receive the record", testEnabledWritesBothSinks)
 	t.Run("otel handler keeps records below the stdout level", testEnabledKeepsLowLevelForOTel)
 	t.Run("nil otel handler falls back to stdout", testEnabledNilOTelHandler)
+	t.Run("redaction reaches the otel sink", testEnabledRedactsOTelSink)
 }
 
 func testEnabledWritesBothSinks(t *testing.T) {
@@ -198,6 +199,43 @@ func testEnabledNilOTelHandler(t *testing.T) {
 
 	if got := len(decodeJSONLines(t, output)); got != 1 {
 		t.Errorf("stdout records = %d, want 1", got)
+	}
+}
+
+// testEnabledRedactsOTelSink guards the redacting wrapper staying outside the
+// MultiHandler. If redaction were applied only to the stdout handler, this
+// recording OTel sink would still see password.
+func testEnabledRedactsOTelSink(t *testing.T) {
+	recorder := newRecordingHandler()
+
+	output := captureStdout(t, func() {
+		logger := telemetry.NewLogger(slog.LevelInfo, true, recorder)
+		logger.Info("redaction",
+			slog.String("password", "hunter2"),
+			slog.String("united.request.id", "request"))
+	})
+
+	records := recorder.snapshot()
+	if len(records) != 1 {
+		t.Fatalf("OTel handler saw %d records, want 1", len(records))
+	}
+
+	attrs := attrMap(records[0])
+	if _, ok := attrs["password"]; ok {
+		t.Error("OTel sink kept password")
+	}
+
+	if got, want := attrs["united.request.id"], "request"; got != want {
+		t.Errorf("OTel united.request.id = %v, want %v", got, want)
+	}
+
+	stdout := decodeJSONLines(t, output)
+	if len(stdout) != 1 {
+		t.Fatalf("stdout records = %d, want 1", len(stdout))
+	}
+
+	if _, ok := stdout[0]["password"]; ok {
+		t.Error("stdout sink kept password")
 	}
 }
 
@@ -396,6 +434,89 @@ func testRedactionGroupAttributes(t *testing.T) {
 
 	if _, ok := record["authorization"]; ok {
 		t.Error("record kept denylisted group name authorization")
+	}
+}
+
+// TestRedactionStripsComposedGroupKeys covers group paths that spell a
+// denylisted key. slog.Group renders nested JSON objects, so filtering joins
+// the group path and checks it instead of trusting leaf names alone.
+func TestRedactionStripsComposedGroupKeys(t *testing.T) {
+	t.Run("slog.Group", testRedactionComposedSlogGroup)
+	t.Run("WithGroup", testRedactionComposedWithGroup)
+	t.Run("denied WithGroup", testRedactionDeniedWithGroup)
+}
+
+func testRedactionComposedSlogGroup(t *testing.T) {
+	output := captureStdout(t, func() {
+		logger := telemetry.NewLogger(slog.LevelInfo, false, nil)
+		logger.Info("redaction",
+			slog.Group("lock", slog.String("id", "lock-id")),
+			slog.Group("state", slog.String("name", "app")),
+			slog.Group("request", slog.String("united.state.name", "app")),
+		)
+	})
+
+	record := decodeJSONLines(t, output)[0]
+
+	assertGroupLacksKey(t, record, "lock", "id")
+	assertGroupLacksKey(t, record, "state", "name")
+
+	group, ok := record["request"].(map[string]any)
+	if !ok {
+		t.Fatalf("request group = %v, want a JSON object", record["request"])
+	}
+
+	if got, want := group["united.state.name"], "app"; got != want {
+		t.Errorf("request.united.state.name = %v, want %v", got, want)
+	}
+}
+
+func testRedactionComposedWithGroup(t *testing.T) {
+	output := captureStdout(t, func() {
+		logger := telemetry.NewLogger(slog.LevelInfo, false, nil)
+		logger.WithGroup("lock").Info("redaction",
+			slog.String("id", "lock-id"),
+			slog.String("united.group.id", "group"))
+	})
+
+	record := decodeJSONLines(t, output)[0]
+
+	assertGroupLacksKey(t, record, "lock", "id")
+
+	group, ok := record["lock"].(map[string]any)
+	if !ok {
+		t.Fatalf("lock group = %v, want a JSON object", record["lock"])
+	}
+
+	if got, want := group["united.group.id"], "group"; got != want {
+		t.Errorf("lock.united.group.id = %v, want %v", got, want)
+	}
+}
+
+func testRedactionDeniedWithGroup(t *testing.T) {
+	output := captureStdout(t, func() {
+		logger := telemetry.NewLogger(slog.LevelInfo, false, nil)
+		logger.WithGroup("authorization").Info("redaction",
+			slog.String("scheme", "Bearer"),
+			slog.String("united.request.id", "request"))
+	})
+
+	record := decodeJSONLines(t, output)[0]
+	if _, ok := record["authorization"]; ok {
+		t.Error("record kept denylisted WithGroup name authorization")
+	}
+}
+
+func assertGroupLacksKey(t *testing.T, record map[string]any, group, key string) {
+	t.Helper()
+
+	nested, ok := record[group].(map[string]any)
+	if !ok {
+		return
+	}
+
+	if _, found := nested[key]; found {
+		t.Errorf("%s.%s leaked", group, key)
 	}
 }
 
