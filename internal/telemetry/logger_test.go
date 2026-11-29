@@ -15,6 +15,10 @@ import (
 	"github.com/platformod/united/internal/telemetry"
 )
 
+// undeclaredEventMessage duplicates the unexported constant in logger.go so a
+// wording change cannot slip past the test package.
+const undeclaredEventMessage = "telemetry event is not declared"
+
 // captureStdout runs fn with os.Stdout replaced by a pipe and returns
 // everything fn wrote. Tests using it must not run in parallel.
 func captureStdout(t *testing.T, fn func()) string {
@@ -309,8 +313,8 @@ func assertInternalError(t *testing.T, record slog.Record, name string) {
 		t.Errorf("level = %v, want ERROR", record.Level)
 	}
 
-	if record.Message == "" {
-		t.Error("internal error record has an empty msg")
+	if got, want := record.Message, undeclaredEventMessage; got != want {
+		t.Errorf("internal error msg = %q, want %q", got, want)
 	}
 
 	attrs := attrMap(record)

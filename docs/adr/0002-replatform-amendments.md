@@ -69,6 +69,10 @@ Supersedes any plan or ticket wording that implies superuser containment. Refine
 
 Tests are scoped to the principal they name: "append-only for non-superuser principals", "validators reject for every save path", "file download denied for every principal".
 
+### Slice 1 leaves the users rules closed
+
+Slice 1 sets `users.updateRule` and `users.deleteRule` to nil, so only a superuser can update or delete a user. This is a deliberate conservative choice, not an omission: Slice 1 ships no account lifecycle. Task 3.9 re-grants self-update and self-delete through the lifecycle described in [ADR 0003](0003-user-account-lifecycle.md).
+
 ## Consequences
 
 - The plan needs these edits before implementation:

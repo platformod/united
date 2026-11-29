@@ -39,8 +39,13 @@ var (
 
 // Deps carries the runtime dependencies that the serve command builds.
 type Deps struct {
-	Config   *config.Config
-	Logger   *slog.Logger
+	Config *config.Config
+
+	// Logger is the operational logger built by the serve command. Slice 1
+	// does not emit events yet; the startup catalog entries and request
+	// logging that use it arrive with the Slice 2 routes and hooks.
+	Logger *slog.Logger
+
 	Shutdown telemetry.Shutdown
 }
 
@@ -62,18 +67,19 @@ func Register(app core.App, deps Deps) error {
 	})
 
 	app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
-		if err := te.Next(); err != nil {
-			return err
-		}
+		// Let the remaining terminate chain run first so its log records reach
+		// the OTel pipeline, then flush. Join both errors: a chain failure must
+		// not suppress the flush.
+		nextErr := te.Next()
 
 		if deps.Shutdown == nil {
-			return nil
+			return nextErr
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 
-		return deps.Shutdown(ctx)
+		return errors.Join(nextErr, deps.Shutdown(ctx))
 	})
 
 	return nil

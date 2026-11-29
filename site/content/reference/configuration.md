@@ -3,7 +3,7 @@ title: Configuration
 weight: 10
 ---
 
-United reads its configuration from the environment. Serve mode requires both secrets; offline commands accept them through flags instead.
+United reads its configuration from the environment. Serve mode requires both secrets; offline commands accept them through flags instead. An environment variable set to an empty string is treated as unset, so its default applies.
 
 ## Environment variables
 

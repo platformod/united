@@ -45,8 +45,3 @@ The Gin/S3/Redis implementation is deleted from `main` in the first slice rather
 ### The replatform ships as `v0.2.0`
 
 The replatform is one release, `v0.2.0`, cut from `main` after the data-plane slice passes its gate. There is no v0.1-to-v0.2 dual-run, no parallel maintenance line, and no documentation version switcher until that release exists.
-
-### Rejected alternatives
-
-- **A separate PocketBase service beside United.** Rejected: every credential check becomes an internal HTTP hop, the deployment grows a second unit with its own TLS, authentication, and backup surface, and a single-writer SQLite system gains nothing from splitting the process. The Terraform contract would still need the same invariants, now enforced across a network boundary.
-- **A long-lived `replatform` branch.** Rejected: `main` drifts, review collapses into one big-bang change, and integration risk lands at the end instead of at each slice. v1 recovery does not need a branch carrying the new code, because the v1 code already exists in `version-0.1x` and its tags.

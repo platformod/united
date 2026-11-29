@@ -56,7 +56,7 @@ type MetricSpec struct {
 	Description string
 }
 
-// Signal naming rules. names are lower-case, dot-delimited segments of
+// Signal naming rules. Names are lower-case, dot-delimited segments of
 // alphanumerics joined by single underscores. The seed catalog contains
 // two-segment names such as united.panic and underscored segments such as
 // orphan_scan, so the rule permits both. The http.server.* and pb.* prefixes

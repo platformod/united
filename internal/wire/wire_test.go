@@ -205,6 +205,120 @@ func TestBootRefusesCorruptSentinel(t *testing.T) {
 	}
 }
 
+func TestBootReverifiesWithSameKeyAndGeneration(t *testing.T) {
+	cfg := serveConfig(t, 1, 0x11)
+	first := newRegisteredApp(t, cfg)
+
+	runScenario(t, first, http.MethodGet, "/api/health", http.StatusOK, `"code":200`)
+
+	second := bootstrapSecond(t, first.DataDir())
+
+	if err := keyGate(second, cfg); err != nil {
+		t.Fatalf("keyGate() error = %v, want nil", err)
+	}
+}
+
+func TestBootRefusesGenerationMismatch(t *testing.T) {
+	firstCfg := serveConfig(t, 1, 0x11)
+	first := newRegisteredApp(t, firstCfg)
+
+	runScenario(t, first, http.MethodGet, "/api/health", http.StatusOK, `"code":200`)
+
+	secondCfg := serveConfig(t, 2, 0x11)
+	second := bootstrapSecond(t, first.DataDir())
+
+	err := keyGate(second, secondCfg)
+	if !errors.Is(err, errGenerationMismatch) {
+		t.Fatalf("keyGate() error = %v, want %v", err, errGenerationMismatch)
+	}
+
+	if class := apperr.ClassOf(err); class != apperr.ClassCrypto {
+		t.Fatalf("keyGate() error class = %q, want %q", class, apperr.ClassCrypto)
+	}
+}
+
+func TestBootRefusesMissingSentinelWithWrappedKeys(t *testing.T) {
+	cfg := serveConfig(t, 1, 0x11)
+	first := newRegisteredApp(t, cfg)
+
+	runScenario(t, first, http.MethodGet, "/api/health", http.StatusOK, `"code":200`)
+
+	settings := systemSettings(t, first)
+	settings.Set("key_sentinel", "")
+
+	if err := first.Save(settings); err != nil {
+		t.Fatalf("clear sentinel: %v", err)
+	}
+
+	collection, err := first.FindCollectionByNameOrId("groups")
+	if err != nil {
+		t.Fatalf("find groups collection: %v", err)
+	}
+
+	group := core.NewRecord(collection)
+	group.Set("name", "existing")
+	group.Set("wrapped_key", "wrapped-group-key")
+
+	if err := first.Save(group); err != nil {
+		t.Fatalf("save group with wrapped key: %v", err)
+	}
+
+	second := bootstrapSecond(t, first.DataDir())
+
+	err = keyGate(second, cfg)
+	if !errors.Is(err, errSentinelMissing) {
+		t.Fatalf("keyGate() error = %v, want %v", err, errSentinelMissing)
+	}
+
+	if class := apperr.ClassOf(err); class != apperr.ClassCrypto {
+		t.Fatalf("keyGate() error class = %q, want %q", class, apperr.ClassCrypto)
+	}
+}
+
+func TestTerminateFlushesWhenChainFails(t *testing.T) {
+	app, err := pbtests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewTestApp() error = %v", err)
+	}
+
+	t.Cleanup(app.Cleanup)
+	// Runs first (LIFO): the failing terminate handler would otherwise skip
+	// TestApp.Cleanup's own ResetBootstrapState callback.
+	t.Cleanup(func() { _ = app.ResetBootstrapState() })
+
+	chainErr := errors.New("terminate chain failed")
+	shutdownCalled := false
+
+	err = Register(app, Deps{
+		Config: &config.Config{},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Shutdown: func(context.Context) error {
+			shutdownCalled = true
+
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	app.OnTerminate().BindFunc(func(*core.TerminateEvent) error {
+		return chainErr
+	})
+
+	event := new(core.TerminateEvent)
+	event.App = app
+
+	err = app.OnTerminate().Trigger(event)
+	if !errors.Is(err, chainErr) {
+		t.Fatalf("OnTerminate error = %v, want %v", err, chainErr)
+	}
+
+	if !shutdownCalled {
+		t.Fatal("Shutdown was not called after a terminate chain error")
+	}
+}
+
 func TestServeCommandSetsEncryptionEnv(t *testing.T) {
 	app := pocketbase.NewWithConfig(pocketbase.Config{
 		DefaultDataDir:       t.TempDir(),
