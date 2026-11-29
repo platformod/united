@@ -1,16 +1,5 @@
-.EXPORT_ALL_VARIABLES:
-TF_HTTP_USERNAME?=foo
-TF_HTTP_PASSWORD?=f00f00f00
-AWS_PROFILE?=localstack
+.PHONY: test
 
 test:
-	terraform init
-	terraform apply -auto-approve
-	terraform apply -var changer=bar -auto-approve
-	terraform state pull
-	terraform destroy -auto-approve
-	terraform state pull
-
-	curl -qv -fsSL --user ${TF_HTTP_USERNAME}:${TF_HTTP_PASSWORD} -X DELETE http://localhost:8080/state/my-peoples/me
-	@echo
-	PAGER=cat aws s3api list-objects --bucket united-test
+	@echo "The Terraform HTTP backend test harness is being rewritten in Slice 2; it does not run yet." >&2
+	@exit 1

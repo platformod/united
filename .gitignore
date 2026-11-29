@@ -6,6 +6,11 @@
 # air tmpdir
 tmp
 
+# PocketBase data and the Hugo build outputs
+pb_data/
+site/public/
+site/resources/
+
 # If you prefer the allow list template instead of the deny list, see community template:
 # https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
 #

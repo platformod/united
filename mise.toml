@@ -13,7 +13,7 @@ HK_MISE = 1
 postinstall = "hk install --mise"
 
 [tasks.build]
-run = "go build -o dist/united"
+run = "go build -o dist/united ./cmd/united"
 
 [tasks.test]
 run = "go test ./..."
