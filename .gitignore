@@ -8,6 +8,7 @@ tmp
 
 # PocketBase data and the Hugo build outputs
 pb_data/
+site/.hugo_build.lock
 site/public/
 site/resources/
 

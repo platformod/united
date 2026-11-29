@@ -1,0 +1,30 @@
+name: docs
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "site/**"
+      - "docs/**"
+      - "README.md"
+      - ".markdownlint-cli2.yaml"
+      - "mise.toml"
+      - ".github/workflows/docs.yml"
+
+permissions: read-all
+
+jobs:
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.14
+          install: true
+      - name: Check docs
+        run: mise run docs:check

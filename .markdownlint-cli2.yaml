@@ -1,0 +1,33 @@
+# Markdown lint configuration for the United documentation.
+#
+# Lint the hand-written Markdown only. Generated trees are ignored below, and
+# `site/public` and `site/resources` are Hugo build output.
+globs:
+  - "README.md"
+  - "docs/**/*.md"
+  - "site/content/**/*.md"
+
+ignores:
+  - "dist/**"
+  - "pb_data/**"
+  # The replatform plan is a long-lived working document that is edited by
+  # every slice; it is not published and its list spacing is left alone.
+  - "docs/plans/**"
+  - "site/public/**"
+  - "site/resources/**"
+  - "tmp/**"
+
+config:
+  default: true
+  # Prose is reflowed by the editor, not hard-wrapped at 80 columns.
+  MD013: false
+  # Repeated headings are normal inside separate Hugo pages and sections.
+  MD024:
+    siblings_only: true
+  # Hugo shortcodes and inline HTML are part of the theme contract.
+  MD033: false
+  # Hugo archetypes may open with front matter before the first heading.
+  MD041: false
+  # Use fenced code blocks everywhere.
+  MD046:
+    style: fenced

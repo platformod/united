@@ -4,6 +4,9 @@ go = "1.27.4"
 golangci-lint = "2.15.0"
 goreleaser = "2.20.3"
 hk = "2.14.0"
+hugo-extended = "0.166.0"
+lychee = "0.24.2"
+markdownlint-cli2 = "0.24.2"
 terraform = "1.17.2"
 
 [env]
@@ -23,6 +26,19 @@ run = "golangci-lint run ./..."
 
 [tasks.check]
 run = "hk run check --all --check"
+
+[tasks."docs:serve"]
+run = "cd site && hugo server"
+
+[tasks."docs:build"]
+run = "cd site && hugo --panicOnWarning --printPathWarnings"
+
+[tasks."docs:check"]
+run = [
+  "markdownlint-cli2",
+  "cd site && hugo --panicOnWarning --printPathWarnings",
+  "lychee --no-progress --offline --root-dir site/public site/public",
+]
 
 [tasks."check:ci"]
 run = "hk run check --all --check --skip-step golangci-lint"

@@ -48,7 +48,16 @@ Configuration is environment-based. Serve mode requires both secrets.
 
 ## Documentation
 
-- User and operator documentation will live under `site/` once the Hugo site lands.
+User and operator documentation is a [Hugo](https://gohugo.io/) site in [`site/`](site/) using the [Hextra](https://github.com/imfing/hextra) theme. It follows the [Diátaxis](https://diataxis.fr/) structure: tutorials, how-to guides, reference, and explanation.
+
+```bash
+mise run docs:serve     # live preview at http://localhost:1313
+mise run docs:build     # strict build into site/public
+mise run docs:check     # Markdown lint, strict build, and internal link check
+```
+
+Internal working documents:
+
 - Implementation plans are in [`docs/plans/`](docs/plans/).
 - Architecture decisions are in [`docs/adr/`](docs/adr/).
 - Research notes are in [`docs/research/`](docs/research/); release acceptance records will live in `docs/releases/`.
@@ -69,4 +78,4 @@ Copyright (C) 2026 Platform OnDemand, Inc - All Rights Reserved
 
 This Source Code Form is subject to the terms of the Mozilla Public
 License, v. 2.0. If a copy of the MPL was not distributed with this
-file, You can obtain one at https://mozilla.org/MPL/2.0/.
+file, You can obtain one at <https://mozilla.org/MPL/2.0/>.

@@ -19,7 +19,7 @@ Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/
 - `internal/state/` — state names, lifecycle, retention, and lock lease rules.
 - `internal/migrations/` — hand-written PocketBase domain schema and migration tests.
 - `tests/` — Terraform end-to-end harness. It is rewritten in Slice 2; `tests/Makefile` fails with a clear message until then.
-- `site/` — Hugo + Hextra user documentation (created in a later slice).
+- `site/` — Hugo + Hextra user documentation with `go.mod` for the theme module. Build output lives in `site/public/` and `site/resources/`.
 - `docs/` — internal working documents: `plans/`, `adr/`, `research/`, `releases/`, and `agents/`.
 - `.github/workflows/` — pull-request lint (`golangci`, `pre-commit`), tests (`test`), smoke boot (`smoke`), PR title checks, and tag releases (`goreleaser`).
 - `mise.toml`, `Makefile`, `Dockerfile`, `.goreleaser.yaml`, `.air.toml`, `docker-compose.yml` — build and local-development entry points. `docker-compose.yml` keeps LocalStack for the Slice 2 storage tests.
@@ -57,7 +57,7 @@ Use the narrowest relevant check first, then the broader check when practical:
 - Boot, hooks, migrations, or configuration changes: run `go test ./internal/wire ./internal/migrations`.
 - Lint-sensitive changes: run `golangci-lint run ./...` (`mise run lint`), which includes the domain-core `depguard` rule.
 - Build or release changes: run `mise run build`.
-- Documentation-only changes: check Markdown formatting and links, and avoid running infrastructure-dependent tests unnecessarily.
+- Documentation-only changes: run `mise run docs:check` (Markdown lint, strict Hugo build, internal link check), and avoid running infrastructure-dependent tests unnecessarily.
 
 The Terraform integration harness does not run until Slice 2 rewrites it. It will need Docker, Terraform, and LocalStack; never run it against production credentials or resources.
 
