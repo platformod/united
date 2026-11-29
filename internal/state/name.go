@@ -12,6 +12,7 @@ package state
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/platformod/united/internal/apperr"
 )
@@ -21,14 +22,36 @@ import (
 // at most 255 characters long.
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,254}$`)
 
-// NormalizeName lowercases s and validates it as a state name. It returns the
-// normalized name, or a validation error when s cannot name a state.
+// NormalizeName validates s as a state name and returns it lowercased. It
+// returns a validation error when s cannot name a state.
+//
+// ASCII is checked before lowercasing because Unicode case folding maps some
+// non-ASCII code points, such as U+0130 and U+212A, onto ASCII letters.
 func NormalizeName(s string) (string, error) {
+	if !isASCII(s) {
+		return "", invalidNameError()
+	}
+
 	name := strings.ToLower(s)
 
 	if !namePattern.MatchString(name) {
-		return "", apperr.NewSafe(apperr.ClassValidation, "state.NormalizeName", "invalid state name")
+		return "", invalidNameError()
 	}
 
 	return name, nil
+}
+
+// isASCII reports whether every byte in s is an ASCII byte.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	return true
+}
+
+func invalidNameError() error {
+	return apperr.NewSafe(apperr.ClassValidation, "state.NormalizeName", "invalid state name")
 }

@@ -61,6 +61,8 @@ func testNormalizeNameRejects(t *testing.T) {
 		{name: "space", in: "a b"},
 		{name: "tab", in: "a\tb"},
 		{name: "unicode", in: "café"},
+		{name: "dotted capital I", in: "İ"},
+		{name: "kelvin sign", in: "\u212A"},
 		{name: "control character", in: "a\x00b"},
 		{name: "newline", in: "a\nb"},
 	}
