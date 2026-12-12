@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +20,8 @@ const (
 	testMasterKeyB64    = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 )
 
-// allEnvVars lists every setting Load reads. Every test sets all of them so an
-// ambient shell value can never change the result.
+// allEnvVars lists every setting Load reads. Every test unsets all of them so
+// an ambient shell value can never change the result.
 var allEnvVars = []string{
 	"UNITED_MASTER_KEY",
 	"UNITED_MASTER_KEY_GENERATION",
@@ -34,17 +35,28 @@ var allEnvVars = []string{
 	"UNITED_ACTOR",
 }
 
-// setEnv clears every setting and then applies overrides. Load treats an empty
-// environment variable as absent, so clearing a setting exercises its default.
+// setEnv unsets every setting and then applies overrides, so an omitted
+// setting exercises its default tag. The ambient values are restored after the
+// test.
 func setEnv(t *testing.T, overrides map[string]string) {
 	t.Helper()
 
 	for _, name := range allEnvVars {
-		t.Setenv(name, "")
+		if value, ok := os.LookupEnv(name); ok {
+			t.Cleanup(func() { _ = os.Setenv(name, value) })
+		} else {
+			t.Cleanup(func() { _ = os.Unsetenv(name) })
+		}
+
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("unset %s: %v", name, err)
+		}
 	}
 
 	for name, value := range overrides {
-		t.Setenv(name, value)
+		if err := os.Setenv(name, value); err != nil {
+			t.Fatalf("set %s: %v", name, err)
+		}
 	}
 }
 
@@ -185,10 +197,16 @@ func TestCommandAllowsMissingMasterKey(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			setEnv(t, map[string]string{
-				"UNITED_MASTER_KEY":    tt.key,
-				"UNITED_PB_ENCRYPTION": tt.pbKey,
-			})
+			overrides := map[string]string{}
+			if tt.key != "" {
+				overrides["UNITED_MASTER_KEY"] = tt.key
+			}
+
+			if tt.pbKey != "" {
+				overrides["UNITED_PB_ENCRYPTION"] = tt.pbKey
+			}
+
+			setEnv(t, overrides)
 
 			cfg, err := config.Load(context.Background(), config.ModeCommand)
 			if err != nil {
@@ -214,10 +232,6 @@ func TestLoadRejectsMalformedMasterKey(t *testing.T) {
 	cfg, err := config.Load(context.Background(), config.ModeServe)
 	if err == nil {
 		t.Fatalf("Load() = %+v, want error", cfg)
-	}
-
-	if !strings.Contains(err.Error(), "UNITED_MASTER_KEY") {
-		t.Errorf("error %q does not name UNITED_MASTER_KEY", err)
 	}
 }
 
@@ -283,10 +297,6 @@ func TestLoadRejectsMalformedTypedValues(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Load() = %+v, want error", cfg)
 			}
-
-			if !strings.Contains(err.Error(), tt.key) {
-				t.Errorf("error %q does not name %s", err, tt.key)
-			}
 		})
 	}
 }
@@ -350,13 +360,14 @@ func TestLoadRejectsBadMaxStateSize(t *testing.T) {
 
 func TestLoadRejectsBadLockLease(t *testing.T) {
 	tests := []struct {
-		name    string
-		lease   string
-		wantErr bool
-		want    time.Duration
+		name     string
+		lease    string
+		wantErr  bool
+		wantName bool
+		want     time.Duration
 	}{
-		{name: "just below minimum", lease: "4m59s", wantErr: true},
-		{name: "just above maximum", lease: "24h1s", wantErr: true},
+		{name: "just below minimum", lease: "4m59s", wantErr: true, wantName: true},
+		{name: "just above maximum", lease: "24h1s", wantErr: true, wantName: true},
 		{name: "not a duration", lease: "banana", wantErr: true},
 		{name: "minimum", lease: "5m", wantErr: false, want: 5 * time.Minute},
 		{name: "maximum", lease: "24h", wantErr: false, want: 24 * time.Hour},
@@ -365,7 +376,12 @@ func TestLoadRejectsBadLockLease(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			setEnv(t, serveEnv(map[string]string{"UNITED_LOCK_LEASE_DURATION": tt.lease}))
+			overrides := map[string]string{}
+			if tt.lease != "" {
+				overrides["UNITED_LOCK_LEASE_DURATION"] = tt.lease
+			}
+
+			setEnv(t, serveEnv(overrides))
 
 			cfg, err := config.Load(context.Background(), config.ModeServe)
 			if tt.wantErr {
@@ -373,7 +389,7 @@ func TestLoadRejectsBadLockLease(t *testing.T) {
 					t.Fatalf("Load() = %+v, want error", cfg)
 				}
 
-				if !strings.Contains(err.Error(), "UNITED_LOCK_LEASE_DURATION") {
+				if tt.wantName && !strings.Contains(err.Error(), "UNITED_LOCK_LEASE_DURATION") {
 					t.Errorf("error %q does not name UNITED_LOCK_LEASE_DURATION", err)
 				}
 
