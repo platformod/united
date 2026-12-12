@@ -4,8 +4,8 @@ package crypto
 
 import (
 	"encoding/base64"
+	"fmt"
 
-	"github.com/platformod/united/internal/apperr"
 	"github.com/pocketbase/pocketbase/tools/security"
 )
 
@@ -26,7 +26,7 @@ func EncryptState(plaintext []byte, groupKey string) (string, error) {
 
 	ciphertext, err := security.Encrypt(plaintext, groupKey)
 	if err != nil {
-		return "", apperr.New(apperr.ClassCrypto, op, err)
+		return "", fmt.Errorf("%s: %w: state encryption failed", op, ErrEncrypt)
 	}
 
 	return ciphertext, nil
@@ -51,16 +51,16 @@ func DecryptState(ciphertext, groupKey string) ([]byte, error) {
 func decrypt(ciphertext, key, op string) ([]byte, error) {
 	raw, err := base64.StdEncoding.DecodeString(ciphertext)
 	if err != nil {
-		return nil, apperr.New(apperr.ClassCrypto, op, err)
+		return nil, fmt.Errorf("%s: %w: ciphertext is not valid base64", op, ErrInvalidCiphertext)
 	}
 
 	if len(raw) < minCiphertextLen {
-		return nil, apperr.NewSafe(apperr.ClassCrypto, op, "ciphertext is too short")
+		return nil, fmt.Errorf("%s: %w: ciphertext is too short", op, ErrInvalidCiphertext)
 	}
 
 	plaintext, err := security.Decrypt(ciphertext, key)
 	if err != nil {
-		return nil, apperr.New(apperr.ClassCrypto, op, err)
+		return nil, fmt.Errorf("%s: %w: ciphertext cannot be decrypted", op, ErrDecrypt)
 	}
 
 	return plaintext, nil

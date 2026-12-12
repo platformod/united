@@ -3,11 +3,11 @@
 package state_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/platformod/united/internal/apperr"
 	"github.com/platformod/united/internal/state"
 )
 
@@ -78,8 +78,8 @@ func testNormalizeNameRejects(t *testing.T) {
 				t.Fatalf("NormalizeName(%q) returned %q with error, want empty string", tt.in, got)
 			}
 
-			if class := apperr.ClassOf(err); class != apperr.ClassValidation {
-				t.Fatalf("NormalizeName(%q) error class = %q, want %q", tt.in, class, apperr.ClassValidation)
+			if !errors.Is(err, state.ErrInvalidName) {
+				t.Fatalf("NormalizeName(%q) error = %v, want %v", tt.in, err, state.ErrInvalidName)
 			}
 		})
 	}

@@ -12,8 +12,7 @@ package crypto
 
 import (
 	"encoding/base64"
-
-	"github.com/platformod/united/internal/apperr"
+	"fmt"
 )
 
 // keyLen is the required AES-256 key length in bytes or characters.
@@ -26,15 +25,11 @@ func ParseMasterKey(s string) ([]byte, error) {
 
 	decoded, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
-		return nil, apperr.New(apperr.ClassCrypto, op, err)
+		return nil, fmt.Errorf("%w: master key is not valid base64", ErrInvalidKey)
 	}
 
 	if len(decoded) != keyLen {
-		return nil, apperr.NewSafe(
-			apperr.ClassCrypto,
-			op,
-			"master key must decode to exactly 32 bytes",
-		)
+		return nil, fmt.Errorf("%w: master key must decode to exactly 32 bytes", ErrInvalidKey)
 	}
 
 	key := make([]byte, keyLen)
@@ -47,7 +42,7 @@ func ParseMasterKey(s string) ([]byte, error) {
 // would otherwise silently use AES-128 or AES-192.
 func checkKeyLen(key []byte, op string) error {
 	if len(key) != keyLen {
-		return apperr.NewSafe(apperr.ClassCrypto, op, "key must be exactly 32 bytes")
+		return fmt.Errorf("%s: %w: key must be exactly 32 bytes", op, ErrInvalidKey)
 	}
 
 	return nil

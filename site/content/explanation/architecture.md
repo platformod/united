@@ -15,7 +15,7 @@ There is no clustering, no dual-run, and no compatibility shim. A second writer 
 
 - PocketBase owns the listener and every `/api` route.
 - United owns the Terraform routes, which are registered on PocketBase's router rather than exposed as collection endpoints.
-- The domain packages (`config`, `apperr`, `telemetry`, `crypto`, and `state`) stay free of the PocketBase framework. Only the adapters import it. The single exception, recorded in [ADR 0002](https://github.com/platformod/united/blob/main/docs/adr/0002-replatform-amendments.md), lets `crypto` use PocketBase's pure-Go `tools/security` cipher.
+- The domain packages (`config`, `telemetry`, `crypto`, and `state`) stay free of the PocketBase framework. Only the adapters import it. The single exception, recorded in [ADR 0002](https://github.com/platformod/united/blob/main/docs/adr/0002-replatform-amendments.md), lets `crypto` use PocketBase's pure-Go `tools/security` cipher.
 - Publication is metadata-authoritative: SQLite records which encrypted state object is the current version, and file storage holds the bytes. Because the two are separate failure domains, a scheduled reconciliation deletes objects that no committed version references.
 
 ## How the replatform is sequenced

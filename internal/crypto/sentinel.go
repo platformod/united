@@ -4,8 +4,8 @@ package crypto
 
 import (
 	"crypto/subtle"
+	"fmt"
 
-	"github.com/platformod/united/internal/apperr"
 	"github.com/pocketbase/pocketbase/tools/security"
 )
 
@@ -26,7 +26,7 @@ func NewSentinel(key []byte) (string, error) {
 
 	sentinel, err := security.Encrypt([]byte(sentinelPlaintext), string(key))
 	if err != nil {
-		return "", apperr.New(apperr.ClassCrypto, op, err)
+		return "", fmt.Errorf("%s: %w: sentinel encryption failed", op, ErrEncrypt)
 	}
 
 	return sentinel, nil
@@ -48,7 +48,7 @@ func CheckSentinel(key []byte, sentinel string) error {
 	}
 
 	if subtle.ConstantTimeCompare(plaintext, []byte(sentinelPlaintext)) != 1 {
-		return apperr.NewSafe(apperr.ClassCrypto, op, "master key sentinel does not match")
+		return fmt.Errorf("%s: %w", op, ErrSentinelMismatch)
 	}
 
 	return nil

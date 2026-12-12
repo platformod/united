@@ -10,7 +10,7 @@ United currently runs a Gin server that writes encrypted state to S3, uses KMS f
 
 ## Decision
 
-United embeds PocketBase v0.40.3 in process. PocketBase owns the only HTTP listener, `/api`, migrations, cron, backups, and the dashboard. United owns `/state/{group}/{name}`, `/download/{group}/{name}/{version}`, hooks, crons, crypto, and offline commands. The domain packages `config`, `apperr`, `telemetry`, `crypto`, and `state` never import PocketBase; only the adapters do. v1 source is removed in the first implementation slice; `main` becomes the v0.2 line, and v1 survives only in the `version-0.1x` branch, its tags, and its releases. The replatform ships as one `v0.2.0` release.
+United embeds PocketBase v0.40.3 in process. PocketBase owns the only HTTP listener, `/api`, migrations, cron, backups, and the dashboard. United owns `/state/{group}/{name}`, `/download/{group}/{name}/{version}`, hooks, crons, crypto, and offline commands. The domain packages `config`, `telemetry`, `crypto`, and `state` never import PocketBase; only the adapters do. v1 source is removed in the first implementation slice; `main` becomes the v0.2 line, and v1 survives only in the `version-0.1x` branch, its tags, and its releases. The replatform ships as one `v0.2.0` release.
 
 ## Consequences
 
@@ -36,7 +36,7 @@ The decision above stands unchanged. These boundaries are recorded separately be
 
 ### The domain core stays free of the PocketBase framework
 
-The `config`, `apperr`, `telemetry`, `crypto`, and `state` packages do not import `github.com/pocketbase/pocketbase`. Only the adapters and the composition root do. ADR 0002 records the single exception: `internal/crypto` may use PocketBase's pure-Go `tools/security` package for its cipher.
+The `config`, `telemetry`, `crypto`, and `state` packages do not import `github.com/pocketbase/pocketbase`. Only the adapters and the composition root do. ADR 0002 records the single exception: `internal/crypto` may use PocketBase's pure-Go `tools/security` package for its cipher.
 
 ### v1 source is removed in Slice 1
 

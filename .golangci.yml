@@ -26,7 +26,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/config/**"
-            - "**/internal/apperr/**"
             - "**/internal/telemetry/**"
             - "**/internal/crypto/**"
             - "**/internal/state/**"

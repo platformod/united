@@ -18,7 +18,6 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	pbtests "github.com/pocketbase/pocketbase/tests"
 
-	"github.com/platformod/united/internal/apperr"
 	"github.com/platformod/united/internal/config"
 	"github.com/platformod/united/internal/crypto"
 )
@@ -174,10 +173,6 @@ func TestBootRefusesKeyMismatch(t *testing.T) {
 	if !errors.Is(err, errSentinelMismatch) {
 		t.Fatalf("keyGate() error = %v, want %v", err, errSentinelMismatch)
 	}
-
-	if class := apperr.ClassOf(err); class != apperr.ClassCrypto {
-		t.Fatalf("keyGate() error class = %q, want %q", class, apperr.ClassCrypto)
-	}
 }
 
 func TestBootRefusesCorruptSentinel(t *testing.T) {
@@ -198,10 +193,6 @@ func TestBootRefusesCorruptSentinel(t *testing.T) {
 	err := keyGate(second, cfg)
 	if !errors.Is(err, errSentinelMismatch) {
 		t.Fatalf("keyGate() error = %v, want %v", err, errSentinelMismatch)
-	}
-
-	if class := apperr.ClassOf(err); class != apperr.ClassCrypto {
-		t.Fatalf("keyGate() error class = %q, want %q", class, apperr.ClassCrypto)
 	}
 }
 
@@ -230,10 +221,6 @@ func TestBootRefusesGenerationMismatch(t *testing.T) {
 	err := keyGate(second, secondCfg)
 	if !errors.Is(err, errGenerationMismatch) {
 		t.Fatalf("keyGate() error = %v, want %v", err, errGenerationMismatch)
-	}
-
-	if class := apperr.ClassOf(err); class != apperr.ClassCrypto {
-		t.Fatalf("keyGate() error class = %q, want %q", class, apperr.ClassCrypto)
 	}
 }
 
@@ -268,10 +255,6 @@ func TestBootRefusesMissingSentinelWithWrappedKeys(t *testing.T) {
 	err = keyGate(second, cfg)
 	if !errors.Is(err, errSentinelMissing) {
 		t.Fatalf("keyGate() error = %v, want %v", err, errSentinelMissing)
-	}
-
-	if class := apperr.ClassOf(err); class != apperr.ClassCrypto {
-		t.Fatalf("keyGate() error class = %q, want %q", class, apperr.ClassCrypto)
 	}
 }
 

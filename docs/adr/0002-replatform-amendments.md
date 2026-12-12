@@ -34,14 +34,14 @@ Tests: a write under a live lease extends `lock_expires_at`; a write after expir
 
 ### 2. `internal/crypto` may import only PocketBase's `tools/security`
 
-The dependency rule keeps its shape: `config`, `apperr`, `telemetry`, `crypto`, and `state` never import the PocketBase framework. The one exception is `github.com/pocketbase/pocketbase/tools/security`, which is pure Go and holds the sanctioned cipher.
+The dependency rule keeps its shape: `config`, `telemetry`, `crypto`, and `state` never import the PocketBase framework. The one exception is `github.com/pocketbase/pocketbase/tools/security`, which is pure Go and holds the sanctioned cipher.
 
 The depguard rule denies `github.com/pocketbase/pocketbase` and allows that one package path; in `lax` mode the longer allow entry wins. #413's "one cipher, no competing construction" is unchanged.
 
 Consequences:
 
 - United must enforce `len(key) == 32` itself; `security.Encrypt` silently accepts 16- and 24-byte keys as AES-128 and AES-192.
-- `security.Decrypt` panics on ciphertext shorter than its 12-byte nonce, so every call site guards the length and returns a classed error.
+- `security.Decrypt` panics on ciphertext shorter than its 12-byte nonce, so every call site guards the length and returns a sentinel error.
 
 Refines #562. #413 and #415 are unchanged.
 

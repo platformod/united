@@ -3,7 +3,8 @@
 package crypto
 
 import (
-	"github.com/platformod/united/internal/apperr"
+	"fmt"
+
 	"github.com/pocketbase/pocketbase/tools/security"
 )
 
@@ -31,7 +32,7 @@ func WrapGroupKey(groupKey string, master []byte) (string, error) {
 
 	wrapped, err := security.Encrypt([]byte(groupKey), string(master))
 	if err != nil {
-		return "", apperr.New(apperr.ClassCrypto, op, err)
+		return "", fmt.Errorf("%s: %w: group key wrapping failed", op, ErrEncrypt)
 	}
 
 	return wrapped, nil
@@ -53,10 +54,10 @@ func UnwrapGroupKey(wrapped string, master []byte) (string, error) {
 	}
 
 	if len(plaintext) != groupKeyLen {
-		return "", apperr.NewSafe(
-			apperr.ClassCrypto,
+		return "", fmt.Errorf(
+			"%s: %w: unwrapped group key must be exactly 32 characters",
 			op,
-			"unwrapped group key must be exactly 32 characters",
+			ErrInvalidKey,
 		)
 	}
 
@@ -66,7 +67,7 @@ func UnwrapGroupKey(wrapped string, master []byte) (string, error) {
 // checkGroupKeyLen rejects a group key that is not exactly 32 characters.
 func checkGroupKeyLen(groupKey, op string) error {
 	if len(groupKey) != groupKeyLen {
-		return apperr.NewSafe(apperr.ClassCrypto, op, "group key must be exactly 32 characters")
+		return fmt.Errorf("%s: %w: group key must be exactly 32 characters", op, ErrInvalidKey)
 	}
 
 	return nil

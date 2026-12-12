@@ -14,17 +14,13 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 
-	"github.com/platformod/united/internal/apperr"
 	"github.com/platformod/united/internal/config"
 	"github.com/platformod/united/internal/crypto"
 	_ "github.com/platformod/united/internal/migrations" // register domain migrations
 	"github.com/platformod/united/internal/telemetry"
 )
 
-const (
-	keyGateOp       = "wire.keyGate"
-	shutdownTimeout = 5 * time.Second
-)
+const shutdownTimeout = 5 * time.Second
 
 var (
 	// errSettingsMissing means the migrations did not seed system_settings.
@@ -91,10 +87,10 @@ func keyGate(app core.App, cfg *config.Config) error {
 	settings, err := app.FindFirstRecordByFilter("system_settings", "")
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return apperr.New(apperr.ClassCrypto, keyGateOp, errSettingsMissing)
+			return errSettingsMissing
 		}
 
-		return apperr.New(apperr.ClassDatabase, keyGateOp, err)
+		return fmt.Errorf("wire: load system settings: %w", err)
 	}
 
 	sentinel := settings.GetString("key_sentinel")
@@ -114,7 +110,7 @@ func initializeSentinel(app core.App, settings *core.Record, cfg *config.Config)
 	}
 
 	if wrapped {
-		return apperr.New(apperr.ClassCrypto, keyGateOp, errSentinelMissing)
+		return errSentinelMissing
 	}
 
 	sentinel, err := crypto.NewSentinel(cfg.MasterKey)
@@ -126,7 +122,7 @@ func initializeSentinel(app core.App, settings *core.Record, cfg *config.Config)
 	settings.Set("key_sentinel", sentinel)
 
 	if err := app.Save(settings); err != nil {
-		return apperr.New(apperr.ClassDatabase, keyGateOp, err)
+		return fmt.Errorf("wire: save key sentinel: %w", err)
 	}
 
 	return nil
@@ -136,20 +132,16 @@ func initializeSentinel(app core.App, settings *core.Record, cfg *config.Config)
 func verifySentinel(settings *core.Record, cfg *config.Config, sentinel string) error {
 	generation := settings.GetInt("master_key_generation")
 	if generation != cfg.MasterKeyGeneration {
-		return apperr.New(
-			apperr.ClassCrypto,
-			keyGateOp,
-			fmt.Errorf(
-				"%w: configured %d, stored %d",
-				errGenerationMismatch,
-				cfg.MasterKeyGeneration,
-				generation,
-			),
+		return fmt.Errorf(
+			"%w: configured %d, stored %d",
+			errGenerationMismatch,
+			cfg.MasterKeyGeneration,
+			generation,
 		)
 	}
 
 	if err := crypto.CheckSentinel(cfg.MasterKey, sentinel); err != nil {
-		return apperr.New(apperr.ClassCrypto, keyGateOp, fmt.Errorf("%w: %w", errSentinelMismatch, err))
+		return fmt.Errorf("%w: %w", errSentinelMismatch, err)
 	}
 
 	return nil
@@ -159,7 +151,7 @@ func verifySentinel(settings *core.Record, cfg *config.Config, sentinel string) 
 func hasWrappedGroupKey(app core.App) (bool, error) {
 	groups, err := app.FindAllRecords("groups")
 	if err != nil {
-		return false, apperr.New(apperr.ClassDatabase, keyGateOp, err)
+		return false, fmt.Errorf("wire: list groups: %w", err)
 	}
 
 	for _, group := range groups {

@@ -13,7 +13,6 @@ Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/
 - `cmd/united/main.go` — process entry point. Builds PocketBase with `DefaultDataDir` and `DefaultEncryptionEnv`, adds `serve`, `superuser`, and `migrate`, and loads serve configuration and telemetry inside the serve command's `PreRunE`.
 - `internal/wire/` — composition root. `wire.Register` binds the startup key gate to `OnServe` and telemetry shutdown to `OnTerminate`; it imports `internal/migrations` for its side effect.
 - `internal/config/` — environment-backed runtime configuration and mode checks (`ModeServe`, `ModeCommand`).
-- `internal/apperr/` — closed error classes and safe/unsafe error wrapping.
 - `internal/telemetry/` — optional OpenTelemetry setup, the stdout JSON logger, event envelopes, and attribute redaction.
 - `internal/crypto/` — master key parsing, the key sentinel, group data keys, and state envelope helpers.
 - `internal/state/` — state names, lifecycle, retention, and lock lease rules.

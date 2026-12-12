@@ -4,7 +4,7 @@
 
 **Goal:** Replace the Gin/S3/Redis Terraform backend with one embedded PocketBase process. The process must preserve the Terraform HTTP backend contract and own group authentication, encrypted versioned state, lock leases, audit, cleanup, and telemetry.
 
-**Architecture:** One Go module. `cmd/united` boots PocketBase through `app.Execute()`. A single `wire.Register` attaches routes, hooks, and crons. Pure domain packages (`config`, `apperr`, `telemetry`, `crypto`, `state`) never import PocketBase. Adapters (`store`, `hooks`, `jobs`, `offline`, `migrations`, `wire`) do. Terraform routes live at `/state/{group}/{name}`. The owner download route lives at `/download/{group}/{name}/{version}`. `/api` remains PocketBase-only.
+**Architecture:** One Go module. `cmd/united` boots PocketBase through `app.Execute()`. A single `wire.Register` attaches routes, hooks, and crons. Pure domain packages (`config`, `telemetry`, `crypto`, `state`) never import PocketBase. Adapters (`store`, `hooks`, `jobs`, `offline`, `migrations`, `wire`) do. Terraform routes live at `/state/{group}/{name}`. The owner download route lives at `/download/{group}/{name}/{version}`. `/api` remains PocketBase-only.
 
 **Tech Stack:** Go 1.27.4, PocketBase v0.40.3, `github.com/sethvargo/go-envconfig` v2, OpenTelemetry Go v1.47.0 with `autoexport`, Hugo + Hextra for user docs.
 
@@ -29,7 +29,7 @@
 - All source files carry the MPL-2.0 header.
 - One active process and one writer. No clustering, leader election, dual-run, dual-write, or compatibility shim.
 - Every slice merges green: `go build ./...`, `go test ./...`, `golangci-lint run ./...`, and `mise run check:ci`.
-- A `depguard` rule denies `github.com/pocketbase/pocketbase` from `internal/config`, `internal/apperr`, `internal/telemetry`, `internal/crypto`, and `internal/state`, with one exception: `internal/crypto` may import `github.com/pocketbase/pocketbase/tools/security` (ADR 0002).
+- A `depguard` rule denies `github.com/pocketbase/pocketbase` from `internal/config`, `internal/telemetry`, `internal/crypto`, and `internal/state`, with one exception: `internal/crypto` may import `github.com/pocketbase/pocketbase/tools/security` (ADR 0002).
 - A successful state write extends its live lease to `max(current expiry, now + effective duration)`. It never shortens a lease and never revives an expired one. Reads, `LOCK` replays, and `UNLOCK` never extend (ADR 0002).
 - `HEAD` and `OPTIONS` on state routes return `405` with `Allow`. The CORS middleware is unbound on the state route group.
 - Custom state routes bind `apis.BodyLimit` to the base64 size of `UNITED_MAX_STATE_SIZE` plus 64 KiB of overhead. PocketBase's 32 MiB default body limit is not the state limit.
@@ -82,7 +82,6 @@ These choices look unusual against the PocketBase docs and the community best-pr
 cmd/united/main.go
 cmd/united/devseed.go
 internal/config/config.go
-internal/apperr/apperr.go
 internal/telemetry/registry.go
 internal/telemetry/logger.go
 internal/telemetry/redact.go
@@ -176,32 +175,6 @@ const (
 	ModeCommand
 )
 func Load(ctx context.Context, mode Mode) (*Config, error)
-
-// internal/apperr
-type Class string
-const (
-	ClassValidation   Class = "validation"
-	ClassNotFound     Class = "not_found"
-	ClassConflict     Class = "conflict"
-	ClassGone         Class = "gone"
-	ClassUnauthorized Class = "unauthorized"
-	ClassForbidden    Class = "forbidden"
-	ClassStorage      Class = "storage"
-	ClassDatabase     Class = "database"
-	ClassCrypto       Class = "crypto"
-	ClassInternal     Class = "internal"
-)
-type Error struct {
-	Class Class
-	Op    string
-	Msg   string
-	Err   error
-	Safe  bool
-}
-func New(class Class, op string, err error) *Error
-func NewSafe(class Class, op, msg string) *Error
-func HTTPStatus(class Class) int
-func ClassOf(err error) Class
 
 // internal/state
 type Status string
@@ -374,44 +347,9 @@ git add internal/config
 git commit -m "feat(config): add environment configuration and validation"
 ```
 
-### Task 1.2: Error classes
+### Task 1.2: Error classes (retired)
 
-**Files:**
-- Create: `internal/apperr/apperr.go`
-- Test: `internal/apperr/apperr_test.go`
-
-**Interfaces:**
-- Produces: `Class`, the class constants, `Error`, `New`, `NewSafe`, `HTTPStatus`, `ClassOf`.
-
-- [ ] **Step 1: Write the failing tests**
-
-Test names: `TestHTTPStatus`, `TestClassOf`, `TestSafeMessage`.
-
-Assertions:
-- `validation` → 400, `not_found` → 404, `conflict` → 409, `gone` → 410, `unauthorized` → 401, `forbidden` → 403, `storage` → 503, `database` → 503, `crypto` → 500, `internal` → 500.
-- `ClassOf` unwraps `fmt.Errorf("wrap: %w", apperr.New(...))`.
-- A `Safe` error exposes `Msg`. An unsafe error exposes only the class label and never `Err.Error()`.
-
-- [ ] **Step 2: Run the test to verify it fails**
-
-Run: `go test ./internal/apperr -v`
-Expected: FAIL because the package does not exist.
-
-- [ ] **Step 3: Implement `internal/apperr/apperr.go`**
-
-Implement `Error` with `Error()`, `Unwrap()`, and a `SafeMessage()` method. `ClassOf` uses `errors.As`. `HTTPStatus` is a switch with a default of 500.
-
-- [ ] **Step 4: Run the test to verify it passes**
-
-Run: `go test ./internal/apperr -v`
-Expected: PASS.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add internal/apperr
-git commit -m "feat(apperr): add closed error classes and HTTP mapping"
-```
+`internal/apperr` was removed in the PR #584 review. Domain packages return package-level sentinel errors wrapped with `fmt.Errorf("%w: ...", ...)`, and tests use `errors.Is`. HTTP adapters translate those sentinels directly into PocketBase error responses such as `e.BadRequestError`, `e.NotFoundError`, `e.ForbiddenError`, and `e.UnauthorizedError`. Domain packages never import the PocketBase framework.
 
 ### Task 1.3: Telemetry registry
 
@@ -598,7 +536,7 @@ Expected: FAIL because the package does not exist.
 
 Use `github.com/pocketbase/pocketbase/tools/security` for `Encrypt`, `Decrypt`, and `RandomString`. This is the only PocketBase import allowed in this package (ADR 0002). `ParseMasterKey` uses `base64.StdEncoding.DecodeString`. `NewGroupKey` uses `security.RandomString(32)`. Do not define a competing cipher or associated-data scheme.
 
-`security.Encrypt` accepts 16-, 24-, or 32-byte keys and silently selects AES-128/192/256. Both wrappers therefore reject any key whose decoded length is not 32. `security.Decrypt` slices the first 12 bytes without verifying the length and panics on short input. `DecryptState` and `UnwrapGroupKey` therefore verify the length of the decoded ciphertext before they call it. On a short input they return an `apperr.ClassCrypto` error instead.
+`security.Encrypt` accepts 16-, 24-, or 32-byte keys and silently selects AES-128/192/256. Both wrappers therefore reject any key whose decoded length is not 32. `security.Decrypt` slices the first 12 bytes without verifying the length and panics on short input. `DecryptState` and `UnwrapGroupKey` therefore verify the length of the decoded ciphertext before they call it. On a short input they return an `ErrInvalidCiphertext` sentinel error instead.
 
 - [ ] **Step 4: Run the test to verify it passes**
 
@@ -871,7 +809,7 @@ Test names: `TestVerifyCredentialSuccess`, `TestVerifyCredentialUnknownUser`, `T
 
 Assertions:
 - A seeded group and credential verify with the correct password.
-- Unknown user and wrong password both return the same `apperr.ClassUnauthorized`. Both take comparable time. Measure this with a generous bound of at least 10 ms, not a strict benchmark.
+- Unknown user and wrong password both return the same unauthorized sentinel error. Both take comparable time. Measure this with a generous bound of at least 10 ms, not a strict benchmark.
 - Disabled returns unauthorized. A suspended group returns a `Credential` with `GroupStatus="suspended"`, so the handler can return 403.
 - The password hash is bcrypt and the plaintext never appears in the record.
 
@@ -940,7 +878,7 @@ Expected: FAIL because the handlers do not exist.
 
 `httpapi.Register` creates one state route group. It binds a middleware before authentication that copies `?ID=` into the request context and clears `e.Request.URL.RawQuery`. A request rejected by authentication, body limit, or panic therefore never logs a lock ID. The Basic Auth middleware then parses the header, calls `VerifyCredential`, compares `credential.GroupID` to the route group, and stores the credential in the request context. Handlers read the lock ID from the context.
 
-Bind `apis.BodyLimit(limit)` on the group, where `limit` is the base64 size of `UNITED_MAX_STATE_SIZE` plus 64 KiB, so the default 32 MiB limit never caps a state. Register `GET /state/{group}/{name}`, an explicit `HEAD` route that returns 405, and a method-less fallback that returns 405 with `Allow`. Unbind `apis.DefaultCorsMiddlewareId` on the group, so `OPTIONS` reaches the fallback with an `Allow` header instead of the CORS 204. The handler calls `ReadState`, maps `apperr` classes to statuses, and writes `Content-MD5`.
+Bind `apis.BodyLimit(limit)` on the group, where `limit` is the base64 size of `UNITED_MAX_STATE_SIZE` plus 64 KiB, so the default 32 MiB limit never caps a state. Register `GET /state/{group}/{name}`, an explicit `HEAD` route that returns 405, and a method-less fallback that returns 405 with `Allow`. Unbind `apis.DefaultCorsMiddlewareId` on the group, so `OPTIONS` reaches the fallback with an `Allow` header instead of the CORS 204. The handler calls `ReadState`, maps domain sentinel errors to PocketBase error responses, and writes `Content-MD5`.
 
 `ReadState` finds the logical state by `group = {:group} && name = {:name}` with `dbx.Params`. It requires `status=active`, decrypts the current version, verifies the length and SHA-256, and returns the bytes. No filter in this path concatenates a route or query value. `TestReadStateRejectsFilterInjection` proves that a crafted name cannot change the predicate.
 

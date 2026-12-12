@@ -5,11 +5,11 @@ package crypto_test
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/platformod/united/internal/apperr"
 	"github.com/platformod/united/internal/crypto"
 )
 
@@ -27,9 +27,20 @@ func assertCryptoError(t *testing.T, err error) {
 		t.Fatal("expected an error, got nil")
 	}
 
-	if got := apperr.ClassOf(err); got != apperr.ClassCrypto {
-		t.Fatalf("error class = %q, want %q (err: %v)", got, apperr.ClassCrypto, err)
+	sentinels := []error{
+		crypto.ErrInvalidKey,
+		crypto.ErrInvalidCiphertext,
+		crypto.ErrEncrypt,
+		crypto.ErrDecrypt,
+		crypto.ErrSentinelMismatch,
 	}
+	for _, sentinel := range sentinels {
+		if errors.Is(err, sentinel) {
+			return
+		}
+	}
+
+	t.Fatalf("error = %v, want a crypto sentinel error", err)
 }
 
 func assertAlphanumeric(t *testing.T, value string) {
