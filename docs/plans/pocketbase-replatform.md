@@ -1174,7 +1174,7 @@ Expected: FAIL until the setup command and route are wired.
 
 Add `united dev-seed` as a hidden cobra subcommand in `cmd/united/devseed.go`, guarded by `DEV=true`. It calls `Store.CreateGroup`, prints the group record ID and the Basic Auth values, and refuses to run without `DEV=true`.
 
-Add `.github/workflows/terraform-v2.yml`. It starts the binary and runs the harness, the migration test, and the lock matrix on Terraform 1.17. Add `.github/workflows/terraform-matrix.yml` with a matrix of Terraform 1.16 and 1.17 plus OpenTofu 1.12 and 1.13. Trigger it after the unit-test workflow succeeds, and add `opentofu` to `mise.toml`. The matrix covers:
+Add `.github/workflows/terraform-v2.yml`. It starts the binary and runs the harness, the migration test, and the lock matrix on Terraform 1.17. Add `.github/workflows/terraform-matrix.yml` with a matrix of Terraform 1.16 and 1.17 plus OpenTofu 1.12 and 1.13. Trigger both on pull requests to `v2` in parallel with the unit-test workflow; a `workflow_run` trigger would lose the pull-request context, and the harness does not depend on the unit tests. Add `opentofu` to `mise.toml`. The matrix covers:
 
 - The full harness and the migration test.
 - The lock-payload matrix, including the two `migration ... state` operations and an empty-body `UNLOCK`.

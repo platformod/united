@@ -2,9 +2,9 @@
 
 ## Project
 
-United is a multitenant Terraform HTTP backend designed to run alongside Atlantis. One embedded PocketBase process owns group authentication, encrypted and versioned Terraform state, lock leases, audit, cleanup, and telemetry. The process is replatforming from a Gin/S3/Redis service; until the replatform finishes, `/api` is live and the Terraform `/state` routes are not.
+United is a multitenant Terraform HTTP backend designed to run alongside Atlantis. One embedded PocketBase process owns group authentication, encrypted and versioned Terraform state, lock leases, audit, cleanup, and telemetry. The process is replatforming from a Gin/S3/Redis service. On `v2`, `/api` and the Terraform `/state` data plane are live; `main` stays on v0.1 until the final `v2` merge.
 
-Treat state paths, authentication, encryption, key identity, and locking as security- and data-sensitive behavior. Preserve Terraform's HTTP backend contract when the state endpoints return in Slice 2.
+Treat state paths, authentication, encryption, key identity, and locking as security- and data-sensitive behavior. Preserve Terraform's HTTP backend contract on `/state/{group}/{name}` and the owner `/download` route.
 
 Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/pocketbase-replatform.md), the architecture decisions in [`docs/adr/`](docs/adr/), and [`CONTEXT.md`](CONTEXT.md).
 
@@ -16,7 +16,11 @@ Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/
 - `internal/telemetry/` — optional OpenTelemetry setup, the stdout JSON logger, event envelopes, and attribute redaction.
 - `internal/crypto/` — master key parsing, the key sentinel, group data keys, and state envelope helpers.
 - `internal/state/` — state names, lifecycle, retention, and lock lease rules.
+- `internal/store/` — PocketBase adapter for credentials, groups, encrypted state versions, tombstones, lock leases, audit events, and owner access checks.
+- `internal/httpapi/` — Terraform `/state` contract handlers, Basic Auth, the owner `/download` route, error mapping, and the exact `423` lock payload.
+- `internal/hooks/` — record validators, request guards, enrichment, and the terminal direct-file-download denial.
 - `internal/migrations/` — hand-written PocketBase domain schema and migration tests.
+- `tests/integration/` — migrated PocketBase test-app harness used by the store and HTTP suites.
 - `tests/` — Terraform end-to-end harness. `make -C tests` builds the binary, starts a disposable server, runs the client lifecycle and local-to-HTTP backend migration tests, and drives the lock, method, and size matrix plus force-unlock. Generated state, credentials, and logs stay in git-ignored `tests/.work/`.
 - `site/` — Hugo + Hextra user documentation with `go.mod` for the theme module. Build output lives in `site/public/` and `site/resources/`.
 - `docs/` — internal working documents: `plans/`, `adr/`, `research/`, `releases/`, and `agents/`.

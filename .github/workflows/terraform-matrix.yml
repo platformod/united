@@ -7,7 +7,6 @@ name: terraform-matrix
 on:
   pull_request:
     branches:
-      - main
       - v2
 
 permissions: read-all
