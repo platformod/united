@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	pbtests "github.com/pocketbase/pocketbase/tests"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
@@ -648,6 +649,58 @@ func TestStateRoutesReturn405WithAllow(t *testing.T) {
 				t.Errorf("Allow = %q, want %q", got, wantAllow)
 			}
 		})
+	}
+}
+
+// TestStateBodyLimitReplacesFrameworkDefault proves the configured state limit
+// replaces PocketBase's 32 MiB framework default instead of stacking with it.
+func TestStateBodyLimitReplacesFrameworkDefault(t *testing.T) {
+	app, err := pbtests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewTestApp() error = %v", err)
+	}
+
+	t.Cleanup(app.Cleanup)
+
+	baseRouter, err := apis.NewRouter(app)
+	if err != nil {
+		t.Fatalf("apis.NewRouter() error = %v", err)
+	}
+
+	cfg := &config.Config{MaxStateSize: 50 << 20}
+	httpapi.Register(&core.ServeEvent{App: app, Router: baseRouter}, httpapi.Deps{Config: cfg})
+
+	mux, err := baseRouter.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux() error = %v", err)
+	}
+
+	// 40 MiB is above the framework's 32 MiB default but below the configured
+	// limit. A 413 here would mean the default still caps the state routes; the
+	// 401 proves the body limit passed and authentication rejected the request.
+	belowLimit := httptest.NewRequest(http.MethodGet, "/state/group/name", nil)
+	belowLimit.ContentLength = 40 << 20
+
+	belowRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(belowRecorder, belowLimit)
+
+	if belowRecorder.Code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("40 MiB request rejected by the framework default body limit")
+	}
+
+	if belowRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("40 MiB request status = %d, want %d", belowRecorder.Code, http.StatusUnauthorized)
+	}
+
+	// 70 MiB is above the configured limit, proving the group limit is live.
+	aboveLimit := httptest.NewRequest(http.MethodGet, "/state/group/name", nil)
+	aboveLimit.ContentLength = 70 << 20
+
+	aboveRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(aboveRecorder, aboveLimit)
+
+	if aboveRecorder.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("70 MiB request status = %d, want %d", aboveRecorder.Code, http.StatusRequestEntityTooLarge)
 	}
 }
 

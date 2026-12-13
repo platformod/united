@@ -12,6 +12,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/hook"
 	"github.com/pocketbase/pocketbase/tools/router"
 
 	"github.com/platformod/united/internal/config"
@@ -93,9 +94,15 @@ func registerRoutes(group *router.RouterGroup[*core.RequestEvent], deps Deps) {
 	// PocketBase's CORS 204.
 	group.Unbind(apis.DefaultCorsMiddlewareId)
 
+	// Exclude PocketBase's 32 MiB framework body limit, then bind the state
+	// limit under a distinct id. The distinct id matters: Unbind excludes every
+	// middleware with the framework id, so a same-id group handler would also be
+	// removed. The group limit is the only body limit on these routes.
+	group.Unbind(apis.DefaultBodyLimitMiddlewareId)
+	group.Bind(stateBodyLimitMiddleware(stateBodyLimit(deps.Config)))
+
 	group.Bind(lockIDMiddleware())
 	group.Bind(authMiddleware(deps))
-	group.Bind(apis.BodyLimit(stateBodyLimit(deps.Config)))
 
 	group.GET("/{group}/{name}", readStateHandler(deps))
 
@@ -121,6 +128,19 @@ func methodNotAllowed(e *core.RequestEvent) error {
 // stateBodyOverhead is the request overhead granted on top of the base64 state
 // size: multipart boundaries, headers, and form fields.
 const stateBodyOverhead = 64 << 10
+
+// stateBodyLimitMiddlewareID names the group's body limit so it is distinct
+// from PocketBase's framework default and survives the group's Unbind.
+const stateBodyLimitMiddlewareID = "unitedStateBodyLimit"
+
+// stateBodyLimitMiddleware binds the state body limit under a group-specific
+// id, keeping the framework's priority and behavior.
+func stateBodyLimitMiddleware(limit int64) *hook.Handler[*core.RequestEvent] {
+	handler := apis.BodyLimit(limit)
+	handler.Id = stateBodyLimitMiddlewareID
+
+	return handler
+}
 
 // stateBodyLimit is the base64 size of the largest accepted state plus request
 // overhead. It replaces PocketBase's 32 MiB default on this group.
