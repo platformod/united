@@ -25,10 +25,15 @@ func readStateHandler(deps Deps) func(*core.RequestEvent) error {
 			return apis.NewUnauthorizedError("", nil)
 		}
 
+		name, err := state.NormalizeName(e.Request.PathValue("name"))
+		if err != nil {
+			return apis.NewBadRequestError("", nil)
+		}
+
 		body, _, err := deps.States.ReadState(
 			e.Request.Context(),
 			credential.GroupID,
-			e.Request.PathValue("name"),
+			name,
 		)
 		if err != nil {
 			return mapStateError(err)
@@ -61,12 +66,17 @@ func publishStateHandler(deps Deps) func(*core.RequestEvent) error {
 			return err
 		}
 
+		name, err := state.NormalizeName(e.Request.PathValue("name"))
+		if err != nil {
+			return apis.NewBadRequestError("", nil)
+		}
+
 		lockID, _ := e.Get(lockIDContextKey).(string)
 
 		_, err = deps.States.Publish(
 			e.Request.Context(),
 			credential.GroupID,
-			e.Request.PathValue("name"),
+			name,
 			body,
 			lockID,
 			store.Actor{

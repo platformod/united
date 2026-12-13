@@ -704,6 +704,84 @@ func TestStateBodyLimitReplacesFrameworkDefault(t *testing.T) {
 	}
 }
 
+// TestStateNameNormalization proves a mixed-case route name is stored
+// normalized and remains addressable through the same normalized path, and that
+// an unnormalizable name is a 400.
+func TestStateNameNormalization(t *testing.T) {
+	e := newEnv(t)
+
+	handler := httpapi.New(httpapi.Deps{
+		App:      e.app,
+		Verifier: e.store,
+		States:   e.store,
+		Locks:    e.store,
+		Access:   e.store,
+		Clock:    e.clock,
+		Logger:   e.deps.Logger,
+		Config:   e.deps.Config,
+	})
+
+	plaintext := []byte(`{"serial":1,"marker":"normalized-name-marker"}`)
+	headers := basicAuth(e.username, e.password)
+
+	// POST with mixed case.
+	post := serveStateRequest(handler, http.MethodPost, stateURL(e, "Prod-Mixed"), plaintext, headers)
+	requireStatus(t, post, http.StatusOK)
+
+	// The stored name is normalized.
+	if _, err := e.app.FindFirstRecordByFilter(
+		"logical_states",
+		"group = {:group} && name = {:name}",
+		dbx.Params{"group": e.group.ID, "name": "prod-mixed"},
+	); err != nil {
+		t.Fatalf("normalized state is not stored: %v", err)
+	}
+
+	// GET with a differently cased but equivalent name.
+	get := serveStateRequest(handler, http.MethodGet, stateURL(e, "PROD-MIXED"), nil, headers)
+	requireStatus(t, get, http.StatusOK)
+
+	if got := get.Body.Bytes(); !bytes.Equal(got, plaintext) {
+		t.Errorf("GET body = %q, want %q", got, plaintext)
+	}
+
+	// DELETE with mixed case tombstones the normalized state.
+	del := serveStateRequest(handler, http.MethodDelete, stateURL(e, "Prod-Mixed"), nil, headers)
+	requireStatus(t, del, http.StatusOK)
+
+	// An invalid name never reaches the store.
+	invalid := serveStateRequest(handler, http.MethodPost, stateURL(e, "bad!name"), plaintext, headers)
+	requireStatus(t, invalid, http.StatusBadRequest)
+}
+
+// serveStateRequest runs one state request through handler.
+func serveStateRequest(
+	handler http.Handler,
+	method, url string,
+	body []byte,
+	headers map[string]string,
+) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, url, bytes.NewReader(body))
+
+	for key, value := range headers {
+		request.Header.Set(key, value)
+	}
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	return recorder
+}
+
+// requireStatus fails when the recorder does not have the expected status.
+func requireStatus(t *testing.T, recorder *httptest.ResponseRecorder, want int) {
+	t.Helper()
+
+	if recorder.Code != want {
+		t.Fatalf("status = %d, want %d", recorder.Code, want)
+	}
+}
+
 // seedStateLease stores a lock lease on an existing logical state.
 func seedStateLease(t *testing.T, e *env, stateID, lockID string, expiresAt time.Time) {
 	t.Helper()

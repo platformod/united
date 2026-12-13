@@ -8,6 +8,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/apis"
 
+	"github.com/platformod/united/internal/state"
 	"github.com/platformod/united/internal/store"
 )
 
@@ -15,6 +16,8 @@ import (
 // failures are internal errors; their details never reach the response body.
 func mapStateError(err error) error {
 	switch {
+	case errors.Is(err, state.ErrInvalidName):
+		return apis.NewBadRequestError("", nil)
 	case errors.Is(err, store.ErrStateNotFound):
 		return apis.NewNotFoundError("", nil)
 	case errors.Is(err, store.ErrLockMismatch):
@@ -31,7 +34,7 @@ func mapStateError(err error) error {
 		return apis.NewForbiddenError("", nil)
 	case errors.Is(err, store.ErrStateIntegrity):
 		return apis.NewInternalServerError("", err)
-	default:
-		return apis.NewInternalServerError("", err)
 	}
+
+	return apis.NewInternalServerError("", err)
 }

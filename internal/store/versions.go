@@ -44,6 +44,11 @@ func (s *Store) Publish(
 	lockID string,
 	actor Actor,
 ) (Version, error) {
+	normalized, err := state.NormalizeName(name)
+	if err != nil {
+		return Version{}, fmt.Errorf("store: publish state: %w", err)
+	}
+
 	if len(body) == 0 {
 		return Version{}, ErrEmptyStateDoc
 	}
@@ -58,8 +63,8 @@ func (s *Store) Publish(
 
 	var published Version
 
-	err := s.app.RunInTransaction(func(txApp core.App) error {
-		version, err := s.publish(txApp, groupID, name, body, lockID, actor, digestHex, plaintextBytes)
+	err = s.app.RunInTransaction(func(txApp core.App) error {
+		version, err := s.publish(txApp, groupID, normalized, body, lockID, actor, digestHex, plaintextBytes)
 		published = version
 
 		return err

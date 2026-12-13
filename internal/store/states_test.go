@@ -184,7 +184,8 @@ func TestReadStateFailsClosedOnTamper(t *testing.T) {
 }
 
 // TestReadStateRejectsFilterInjection proves a crafted state name cannot change
-// the query predicate.
+// the query predicate. The name validator rejects every crafted value before a
+// filter is built, so injection is impossible rather than merely ineffective.
 func TestReadStateRejectsFilterInjection(t *testing.T) {
 	f := newFixture(t)
 
@@ -197,8 +198,8 @@ func TestReadStateRejectsFilterInjection(t *testing.T) {
 		`prod" || name != ""`,
 	} {
 		body, version, err := f.store.ReadState(context.Background(), f.group.ID, crafted)
-		if !errors.Is(err, store.ErrStateNotFound) {
-			t.Errorf("ReadState(%q) error = %v, want %v", crafted, err, store.ErrStateNotFound)
+		if !errors.Is(err, state.ErrInvalidName) {
+			t.Errorf("ReadState(%q) error = %v, want %v", crafted, err, state.ErrInvalidName)
 		}
 
 		if body != nil {

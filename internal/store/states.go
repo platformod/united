@@ -71,7 +71,12 @@ type Version struct {
 // The group and name come from the route and are untrusted, so both are bound
 // through dbx.Params and never interpolated into the filter.
 func (s *Store) ReadState(ctx context.Context, groupID, name string) ([]byte, Version, error) {
-	stateRecord, err := findState(s.app, groupID, name)
+	normalized, err := state.NormalizeName(name)
+	if err != nil {
+		return nil, Version{}, fmt.Errorf("store: read state: %w", err)
+	}
+
+	stateRecord, err := findState(s.app, groupID, normalized)
 	if err != nil {
 		return nil, Version{}, err
 	}
@@ -99,7 +104,12 @@ func (s *Store) ReadState(ctx context.Context, groupID, name string) ([]byte, Ve
 // named state. It does not require the state to be active, so owners can still
 // download tombstoned history.
 func (s *Store) ReadVersion(ctx context.Context, groupID, name, versionID string) ([]byte, Version, error) {
-	stateRecord, err := findState(s.app, groupID, name)
+	normalized, err := state.NormalizeName(name)
+	if err != nil {
+		return nil, Version{}, fmt.Errorf("store: read version: %w", err)
+	}
+
+	stateRecord, err := findState(s.app, groupID, normalized)
 	if err != nil {
 		return nil, Version{}, err
 	}

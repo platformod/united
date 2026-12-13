@@ -17,6 +17,9 @@ const denyDirectFileDownloadID = "unitedDenyDirectFileDownload"
 // Register binds United's hook handlers to app. The serve command calls it
 // inside OnServe before the chain continues.
 func Register(app core.App) {
+	registerRecordHooks(app)
+	registerEnrichHooks(app)
+
 	app.OnFileDownloadRequest().Bind(&hook.Handler[*core.FileDownloadRequestEvent]{
 		Id: denyDirectFileDownloadID,
 		Func: func(*core.FileDownloadRequestEvent) error {
