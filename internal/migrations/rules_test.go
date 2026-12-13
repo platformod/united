@@ -550,11 +550,13 @@ func (fx *rulesFixture) runCases(collection string, cases []ruleCase) {
 var governedRequestHandlerIDs = struct {
 	createInvitation string
 	acceptInvitation string
+	deleteInvitation string
 	updateMembership string
 	deleteMembership string
 }{
 	createInvitation: "unitedCreateInvitationRequest",
 	acceptInvitation: "unitedAcceptInvitationRequest",
+	deleteInvitation: "unitedDeleteInvitationRequest",
 	updateMembership: "unitedUpdateMembershipRequest",
 	deleteMembership: "unitedDeleteMembershipRequest",
 }
@@ -596,7 +598,10 @@ func (fx *rulesFixture) runOne(t *testing.T, name string, tc ruleCase, method, p
 					governedRequestHandlerIDs.acceptInvitation,
 					governedRequestHandlerIDs.updateMembership,
 				)
-				app.OnRecordDeleteRequest().Unbind(governedRequestHandlerIDs.deleteMembership)
+				app.OnRecordDeleteRequest().Unbind(
+					governedRequestHandlerIDs.deleteInvitation,
+					governedRequestHandlerIDs.deleteMembership,
+				)
 			},
 		}
 		scenario.Test(t)

@@ -203,6 +203,8 @@ func auditByType(t *testing.T, f *fixture) map[string][]*core.Record {
 
 // TestInviteExistingUser proves only an owner can invite an existing, enabled
 // user, and that the store owns the pending, inviter, email, and expiry values.
+//
+//nolint:cyclop,funlen // The rejection subtests read as one owner/target matrix.
 func TestInviteExistingUser(t *testing.T) {
 	f := newFixture(t)
 
@@ -259,6 +261,16 @@ func TestInviteExistingUser(t *testing.T) {
 		_, err := f.store.Invite(context.Background(), ownerActor(f), f.group.ID, disabled.Id)
 		if !errors.Is(err, store.ErrUserDisabled) {
 			t.Fatalf("Invite() error = %v, want %v", err, store.ErrUserDisabled)
+		}
+	})
+
+	t.Run("existing member is rejected", func(t *testing.T) {
+		member := createUser(t, f.app, "existing-member@example.test")
+		addMember(t, f, member.Id)
+
+		_, err := f.store.Invite(context.Background(), ownerActor(f), f.group.ID, member.Id)
+		if !errors.Is(err, store.ErrAlreadyMember) {
+			t.Fatalf("Invite() error = %v, want %v", err, store.ErrAlreadyMember)
 		}
 	})
 }
@@ -381,6 +393,153 @@ func TestAcceptCreatesMember(t *testing.T) {
 	if got := events[0].GetString("subject_id"); got != invitee.Id {
 		t.Errorf("invitation_accepted subject = %q, want %q", got, invitee.Id)
 	}
+}
+
+// seedInvitation inserts a pending invitation directly, bypassing Invite, so a
+// test can reach the acceptance early return for a user who is already a member.
+func seedInvitation(t *testing.T, f *fixture, groupID, userID string) *core.Record {
+	t.Helper()
+
+	user, err := f.app.FindRecordById("users", userID)
+	if err != nil {
+		t.Fatalf("find seeded invitation user: %v", err)
+	}
+
+	collection, err := f.app.FindCollectionByNameOrId("group_invitations")
+	if err != nil {
+		t.Fatalf("find group_invitations collection: %v", err)
+	}
+
+	record := core.NewRecord(collection)
+	record.Set("group", groupID)
+	record.Set("user", userID)
+	record.Set("email", user.GetString("email"))
+	record.Set("invited_by", f.ownerID)
+	record.Set("status", "pending")
+	record.Set("expires_at", clockNow(f).AddDate(0, 0, invitationTTLDays))
+
+	if err := f.app.Save(record); err != nil {
+		t.Fatalf("save seeded invitation: %v", err)
+	}
+
+	return record
+}
+
+// TestAcceptExistingMemberKeepsMembership proves the acceptance early return
+// cannot create a second membership when an invitation was seeded directly.
+func TestAcceptExistingMemberKeepsMembership(t *testing.T) {
+	f := newFixture(t)
+
+	member := createUser(t, f.app, inviteeEmail)
+	addMember(t, f, member.Id)
+
+	invitation := seedInvitation(t, f, f.group.ID, member.Id)
+
+	membership, err := f.store.AcceptInvitation(context.Background(), userActor(member.Id), invitation.Id)
+	if err != nil {
+		t.Fatalf("AcceptInvitation() error = %v", err)
+	}
+
+	if membership.Role != "member" {
+		t.Errorf("membership role = %q, want %q", membership.Role, "member")
+	}
+
+	if got := membershipCount(t, f, f.group.ID, member.Id); got != 1 {
+		t.Errorf("memberships after early return = %d, want 1", got)
+	}
+
+	if invitationRecord(t, f, invitation.Id) != nil {
+		t.Error("accepted invitation still exists")
+	}
+}
+
+// TestRevokeInvitation proves an owner or the invited user can revoke an
+// invitation, another member cannot, and the revocation is audited.
+//
+//nolint:cyclop,funlen // The three authorization paths read as one proof.
+func TestRevokeInvitation(t *testing.T) {
+	t.Run("owner revokes an invitation", func(t *testing.T) {
+		f := newFixture(t)
+
+		invitee := createUser(t, f.app, inviteeEmail)
+		invitation := invite(t, f, f.group.ID, invitee.Id)
+
+		if err := f.store.RevokeInvitation(
+			context.Background(),
+			ownerActor(f),
+			invitation.ID,
+		); err != nil {
+			t.Fatalf("RevokeInvitation() error = %v", err)
+		}
+
+		if invitationRecord(t, f, invitation.ID) != nil {
+			t.Error("revoked invitation still exists")
+		}
+
+		events := auditByType(t, f)["invitation_revoked"]
+		if len(events) != 1 {
+			t.Fatalf("invitation_revoked events = %d, want 1", len(events))
+		}
+
+		assertAuditRecord(t, events[0], f.ownerID, "user", invitee.Id, f.group.ID)
+
+		if strings.Contains(events[0].GetString("details"), inviteeEmail) {
+			t.Error("invitation_revoked details contain the email address")
+		}
+	})
+
+	t.Run("invitee self-revokes", func(t *testing.T) {
+		f := newFixture(t)
+
+		invitee := createUser(t, f.app, inviteeEmail)
+		invitation := invite(t, f, f.group.ID, invitee.Id)
+
+		if err := f.store.RevokeInvitation(
+			context.Background(),
+			userActor(invitee.Id),
+			invitation.ID,
+		); err != nil {
+			t.Fatalf("RevokeInvitation() error = %v", err)
+		}
+
+		if invitationRecord(t, f, invitation.ID) != nil {
+			t.Error("self-revoked invitation still exists")
+		}
+
+		events := auditByType(t, f)["invitation_revoked"]
+		if len(events) != 1 {
+			t.Fatalf("invitation_revoked events = %d, want 1", len(events))
+		}
+
+		assertAuditRecord(t, events[0], invitee.Id, "user", invitee.Id, f.group.ID)
+	})
+
+	t.Run("member cannot revoke another user's invitation", func(t *testing.T) {
+		f := newFixture(t)
+
+		member := createUser(t, f.app, inviteeEmail)
+		addMember(t, f, member.Id)
+
+		invitee := createUser(t, f.app, outsiderEmail)
+		invitation := invite(t, f, f.group.ID, invitee.Id)
+
+		err := f.store.RevokeInvitation(
+			context.Background(),
+			userActor(member.Id),
+			invitation.ID,
+		)
+		if !errors.Is(err, store.ErrForbidden) {
+			t.Fatalf("RevokeInvitation() error = %v, want %v", err, store.ErrForbidden)
+		}
+
+		if invitationRecord(t, f, invitation.ID) == nil {
+			t.Error("forbidden revocation deleted the invitation")
+		}
+
+		if events := auditByType(t, f)["invitation_revoked"]; len(events) != 0 {
+			t.Errorf("invitation_revoked events = %d, want 0 after a forbidden attempt", len(events))
+		}
+	})
 }
 
 // TestAcceptSingleUse proves a second acceptance fails and only one membership
@@ -683,7 +842,7 @@ func TestMembershipAudit(t *testing.T) {
 	invitee := createUser(t, f.app, inviteeEmail)
 	invitation := invite(t, f, f.group.ID, invitee.Id)
 	invitationEvents := auditByType(t, f)
-	assertAuditEvent(t, invitationEvents, "member_invited", f.ownerID, "user", invitee.Id, f.group.ID)
+	assertAuditEvent(t, invitationEvents, "invitation_created", f.ownerID, "user", invitee.Id, f.group.ID)
 
 	membership := accept(t, f, invitation.ID, invitee.Id)
 
@@ -715,9 +874,9 @@ func TestMembershipAudit(t *testing.T) {
 		t.Fatalf("RemoveMember() error = %v", err)
 	}
 
-	removedEvents := auditByType(t, f)["member_removed"]
+	removedEvents := auditByType(t, f)["membership_removed"]
 	if len(removedEvents) != 1 {
-		t.Fatalf("member_removed events = %d, want 1", len(removedEvents))
+		t.Fatalf("membership_removed events = %d, want 1", len(removedEvents))
 	}
 
 	assertAuditRecord(t, removedEvents[0], f.ownerID, "membership", membership.ID, f.group.ID)
@@ -729,12 +888,15 @@ func TestMembershipAudit(t *testing.T) {
 		t.Fatalf("LeaveGroup() error = %v", err)
 	}
 
-	leftEvents := auditByType(t, f)["membership_left"]
-	if len(leftEvents) != 1 {
-		t.Fatalf("membership_left events = %d, want 1", len(leftEvents))
+	removedAfterLeave := auditByType(t, f)["membership_removed"]
+	if len(removedAfterLeave) != 2 {
+		t.Fatalf("membership_removed events = %d, want 2 (removal and self-leave)", len(removedAfterLeave))
 	}
 
-	assertAuditRecord(t, leftEvents[0], leaver.Id, "membership", leaverMembership.ID, f.group.ID)
+	leftEvent := auditForActor(t, removedAfterLeave, leaver.Id)
+
+	assertAuditRecord(t, leftEvent, leaver.Id, "membership", leaverMembership.ID, f.group.ID)
+	assertSelfLeaveDetails(t, leftEvent)
 
 	for _, record := range auditRecords(t, f) {
 		details := record.GetString("details")
@@ -799,5 +961,35 @@ func assertMembershipAuditDetails(t *testing.T, record *core.Record, want map[st
 		if got, ok := details[key].(string); !ok || got != value {
 			t.Errorf("audit details %s = %v, want %q", key, details[key], value)
 		}
+	}
+}
+
+// auditForActor returns the first audit record written by actorID.
+func auditForActor(t *testing.T, records []*core.Record, actorID string) *core.Record {
+	t.Helper()
+
+	for _, record := range records {
+		if record.GetString("actor_id") == actorID {
+			return record
+		}
+	}
+
+	t.Fatalf("no audit event written by actor %q", actorID)
+
+	return nil
+}
+
+// assertSelfLeaveDetails proves the self-leave marker distinguishes a leave
+// from an owner removal now that both share the membership_removed event type.
+func assertSelfLeaveDetails(t *testing.T, record *core.Record) {
+	t.Helper()
+
+	var details map[string]any
+	if err := json.Unmarshal([]byte(record.GetString("details")), &details); err != nil {
+		t.Fatalf("decode audit details: %v", err)
+	}
+
+	if self, ok := details["self"].(bool); !ok || !self {
+		t.Errorf("audit details self = %v, want true", details["self"])
 	}
 }

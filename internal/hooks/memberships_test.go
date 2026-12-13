@@ -4,6 +4,7 @@ package hooks_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -492,8 +493,10 @@ func TestMembershipRemove(t *testing.T) {
 		t.Errorf("membership model deletes = %d, want 1 (the default delete must not run)", got)
 	}
 
-	if records := auditTypes(t, f, "member_removed"); len(records) != 1 {
-		t.Errorf("member_removed events = %d, want 1", len(records))
+	if records := auditTypes(t, f, "membership_removed"); len(records) != 1 {
+		t.Errorf("membership_removed events = %d, want 1", len(records))
+	} else if auditDetailsBool(t, records[0], "self") {
+		t.Error("membership_removed self marker = true for an owner removal")
 	}
 }
 
@@ -515,13 +518,151 @@ func TestMembershipLeave(t *testing.T) {
 		t.Error("left membership still exists")
 	}
 
-	if records := auditTypes(t, f, "membership_left"); len(records) != 1 {
-		t.Errorf("membership_left events = %d, want 1", len(records))
+	records := auditTypes(t, f, "membership_removed")
+	if len(records) != 1 {
+		t.Fatalf("membership_removed events = %d, want 1", len(records))
 	}
 
-	if records := auditTypes(t, f, "member_removed"); len(records) != 0 {
-		t.Errorf("member_removed events = %d, want 0 for a self-leave", len(records))
+	if got := records[0].GetString("actor_id"); got != member.Id {
+		t.Errorf("membership_removed actor = %q, want the leaver %q", got, member.Id)
 	}
+
+	if !auditDetailsBool(t, records[0], "self") {
+		t.Error("membership_removed self marker = false, want true for a self-leave")
+	}
+}
+
+// auditDetailsBool decodes an audit event's details and returns one boolean key.
+func auditDetailsBool(t *testing.T, record *core.Record, key string) bool {
+	t.Helper()
+
+	var details map[string]any
+	if err := json.Unmarshal([]byte(record.GetString("details")), &details); err != nil {
+		t.Fatalf("decode audit details: %v", err)
+	}
+
+	value, _ := details[key].(bool)
+
+	return value
+}
+
+// TestInvitationRevoke proves an owner revokes an invitation through the API.
+func TestInvitationRevoke(t *testing.T) {
+	f := newFixture(t)
+	invitee, _ := createAuthUser(t, f, hookInviteeEmail)
+	invitation := inviteThroughStore(t, f, invitee.Id)
+
+	runScenario(t, f, pbtests.ApiScenario{
+		Method:         http.MethodDelete,
+		URL:            invitationsURL + "/" + invitation.ID,
+		Headers:        userAuthHeaders(f),
+		ExpectedStatus: http.StatusNoContent,
+	})
+
+	if _, err := f.app.FindRecordById("group_invitations", invitation.ID); err == nil {
+		t.Error("revoked invitation still exists")
+	}
+
+	records := auditTypes(t, f, "invitation_revoked")
+	if len(records) != 1 {
+		t.Fatalf("invitation_revoked events = %d, want 1", len(records))
+	}
+
+	if got := records[0].GetString("subject_id"); got != invitee.Id {
+		t.Errorf("invitation_revoked subject = %q, want %q", got, invitee.Id)
+	}
+}
+
+// TestInvitationSelfRevoke proves the invited user can decline through the API.
+func TestInvitationSelfRevoke(t *testing.T) {
+	f := newFixture(t)
+	invitee, token := createAuthUser(t, f, hookInviteeEmail)
+	invitation := inviteThroughStore(t, f, invitee.Id)
+
+	runScenario(t, f, pbtests.ApiScenario{
+		Method:         http.MethodDelete,
+		URL:            invitationsURL + "/" + invitation.ID,
+		Headers:        tokenHeaders(token),
+		ExpectedStatus: http.StatusNoContent,
+	})
+
+	if _, err := f.app.FindRecordById("group_invitations", invitation.ID); err == nil {
+		t.Error("self-revoked invitation still exists")
+	}
+
+	records := auditTypes(t, f, "invitation_revoked")
+	if len(records) != 1 {
+		t.Fatalf("invitation_revoked events = %d, want 1", len(records))
+	}
+
+	if got := records[0].GetString("actor_id"); got != invitee.Id {
+		t.Errorf("invitation_revoked actor = %q, want %q", got, invitee.Id)
+	}
+}
+
+// TestInvitationRevokeTerminal proves the delete handler replaced the default
+// delete: the invitation model delete runs once, not twice.
+func TestInvitationRevokeTerminal(t *testing.T) {
+	f := newFixture(t)
+	invitee, _ := createAuthUser(t, f, hookInviteeEmail)
+	invitation := inviteThroughStore(t, f, invitee.Id)
+
+	modelDeletes := countRecordEvents(
+		t,
+		f,
+		f.app.OnRecordDelete("group_invitations"),
+		"testCountInvitationModelDelete",
+	)
+
+	runScenario(t, f, pbtests.ApiScenario{
+		Method:         http.MethodDelete,
+		URL:            invitationsURL + "/" + invitation.ID,
+		Headers:        userAuthHeaders(f),
+		ExpectedStatus: http.StatusNoContent,
+	})
+
+	if got := modelDeletes(); got != 1 {
+		t.Errorf("invitation model deletes = %d, want 1 (the default delete must not run)", got)
+	}
+}
+
+// TestInvitationRevokeForbidden proves a member cannot revoke another user's
+// invitation through the API.
+func TestInvitationRevokeForbidden(t *testing.T) {
+	f := newFixture(t)
+	member, token := createAuthUser(t, f, hookInviteeEmail)
+	addMemberThroughStore(t, f, member.Id)
+
+	other, _ := createAuthUser(t, f, "other-invitee@example.test")
+	invitation := inviteThroughStore(t, f, other.Id)
+
+	runScenario(t, f, pbtests.ApiScenario{
+		Method:          http.MethodDelete,
+		URL:             invitationsURL + "/" + invitation.ID,
+		Headers:         tokenHeaders(token),
+		ExpectedStatus:  http.StatusNotFound,
+		ExpectedContent: []string{`"status":404`},
+	})
+
+	if _, err := f.app.FindRecordById("group_invitations", invitation.ID); err != nil {
+		t.Error("forbidden revocation deleted the invitation")
+	}
+}
+
+// TestInvitationCreateExistingMember proves inviting an existing member is a 409.
+func TestInvitationCreateExistingMember(t *testing.T) {
+	f := newFixture(t)
+	member, _ := createAuthUser(t, f, hookInviteeEmail)
+	addMemberThroughStore(t, f, member.Id)
+
+	runScenario(t, f, pbtests.ApiScenario{
+		Method:          http.MethodPost,
+		URL:             invitationsURL,
+		Headers:         userAuthHeaders(f),
+		Body:            strings.NewReader(`{"group":"` + f.group.ID + `","user":"` + member.Id + `"}`),
+		ExpectedStatus:  http.StatusConflict,
+		ExpectedContent: []string{`"status":409`},
+	})
 }
 
 // TestMembershipDeleteFinalOwner proves the sole owner cannot delete their own

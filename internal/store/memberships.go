@@ -51,6 +51,9 @@ var (
 
 	// ErrUserDisabled means an invitation target user is disabled.
 	ErrUserDisabled = errors.New("user is disabled")
+
+	// ErrAlreadyMember means an invitation target already belongs to the group.
+	ErrAlreadyMember = errors.New("user is already a member")
 )
 
 // Invitation is one pending group invitation.
@@ -75,11 +78,11 @@ type Membership struct {
 // Invite creates or replaces the pending invitation for userID in groupID.
 //
 // The actor must be an owner of the group (a superuser is trusted). The target
-// user must exist and must not be disabled. The email, status, inviter, and
-// expiry are always taken from the domain records and the configured TTL, so a
-// client cannot forge them. A second invitation for the same group and user
-// replaces the pending row because group_invitations has a unique index on
-// (group, user).
+// user must exist, must not be disabled, and must not already be a member. The
+// email, status, inviter, and expiry are always taken from the domain records
+// and the configured TTL, so a client cannot forge them. A second invitation
+// for the same group and user replaces the pending row because
+// group_invitations has a unique index on (group, user).
 func (s *Store) Invite(ctx context.Context, actor Actor, groupID, userID string) (Invitation, error) {
 	var invitation Invitation
 
@@ -90,6 +93,10 @@ func (s *Store) Invite(ctx context.Context, actor Actor, groupID, userID string)
 
 		user, err := findInvitableUser(txApp, userID)
 		if err != nil {
+			return err
+		}
+
+		if err := ensureNotMember(txApp, groupID, userID); err != nil {
 			return err
 		}
 
@@ -112,7 +119,7 @@ func (s *Store) Invite(ctx context.Context, actor Actor, groupID, userID string)
 		invitation = invitationFromRecord(record)
 
 		return s.writeAudit(txApp, auditEvent{
-			Type:        "member_invited",
+			Type:        "invitation_created",
 			Actor:       actor,
 			SubjectType: "user",
 			SubjectID:   userID,
@@ -193,6 +200,54 @@ func (s *Store) AcceptInvitation(
 	return membership, nil
 }
 
+// RevokeInvitation deletes a pending invitation. The actor may be an owner of
+// the group or the invited user, who is declining the invitation; a superuser
+// is trusted. The audit event records the invited user as the subject and never
+// the email.
+func (s *Store) RevokeInvitation(ctx context.Context, actor Actor, invitationID string) error {
+	var groupID, target string
+
+	err := s.app.RunInTransaction(func(txApp core.App) error {
+		invitation, err := loadInvitation(txApp, invitationID)
+		if err != nil {
+			return err
+		}
+
+		groupID = invitation.GetString("group")
+		target = invitation.GetString("user")
+
+		// The invited user may always decline. Everyone else must be an owner.
+		if actor.Type != "user" || actor.ID == "" || actor.ID != target {
+			if err := ensureOwner(txApp, groupID, actor); err != nil {
+				return err
+			}
+		}
+
+		if err := txApp.Delete(invitation); err != nil {
+			return fmt.Errorf("store: delete invitation: %w", err)
+		}
+
+		return s.writeAudit(txApp, auditEvent{
+			Type:        "invitation_revoked",
+			Actor:       actor,
+			SubjectType: "user",
+			SubjectID:   target,
+			GroupID:     groupID,
+		})
+	})
+	if err != nil {
+		return err
+	}
+
+	// Log only after the transaction commits so a rolled-back change is never
+	// reported as successful.
+	if s.logger != nil {
+		s.logger.DebugContext(ctx, "invitation revoked", "group_id", groupID, "user_id", target)
+	}
+
+	return nil
+}
+
 // SetMemberRole changes one membership's role. The actor must be a group owner.
 // Demoting an owner runs the final-owner guard in the same transaction.
 func (s *Store) SetMemberRole(ctx context.Context, actor Actor, membershipID, role string) error {
@@ -200,15 +255,24 @@ func (s *Store) SetMemberRole(ctx context.Context, actor Actor, membershipID, ro
 		return err
 	}
 
-	return s.app.RunInTransaction(func(txApp core.App) error {
-		return s.setMemberRole(ctx, txApp, actor, membershipID, role)
-	})
+	if err := s.app.RunInTransaction(func(txApp core.App) error {
+		return s.setMemberRole(txApp, actor, membershipID, role)
+	}); err != nil {
+		return err
+	}
+
+	// Log only after the transaction commits so a rolled-back change is never
+	// reported as successful.
+	if s.logger != nil {
+		s.logger.DebugContext(ctx, "membership role changed", "membership_id", membershipID)
+	}
+
+	return nil
 }
 
 // setMemberRole applies one role change inside the transaction opened by
 // SetMemberRole.
 func (s *Store) setMemberRole(
-	ctx context.Context,
 	txApp core.App,
 	actor Actor,
 	membershipID, role string,
@@ -241,10 +305,6 @@ func (s *Store) setMemberRole(
 		return fmt.Errorf("store: save membership role: %w", err)
 	}
 
-	if s.logger != nil {
-		s.logger.DebugContext(ctx, "membership role changed", "membership_id", record.Id)
-	}
-
 	return s.writeAudit(txApp, auditEvent{
 		Type:        "membership_role_changed",
 		Actor:       actor,
@@ -268,13 +328,15 @@ func validateRole(role string) error {
 // owner; a user removing themselves calls LeaveGroup so the audit trail keeps
 // the two actions distinct. Removing an owner runs the final-owner guard.
 func (s *Store) RemoveMember(ctx context.Context, actor Actor, membershipID string) error {
-	return s.app.RunInTransaction(func(txApp core.App) error {
+	var groupID string
+
+	err := s.app.RunInTransaction(func(txApp core.App) error {
 		record, err := loadMembership(txApp, membershipID)
 		if err != nil {
 			return err
 		}
 
-		groupID := record.GetString("group")
+		groupID = record.GetString("group")
 
 		if err := ensureOwner(txApp, groupID, actor); err != nil {
 			return err
@@ -295,12 +357,8 @@ func (s *Store) RemoveMember(ctx context.Context, actor Actor, membershipID stri
 			return fmt.Errorf("store: delete membership: %w", err)
 		}
 
-		if s.logger != nil {
-			s.logger.DebugContext(ctx, "member removed", "membership_id", record.Id, "group_id", groupID)
-		}
-
 		return s.writeAudit(txApp, auditEvent{
-			Type:        "member_removed",
+			Type:        "membership_removed",
 			Actor:       actor,
 			SubjectType: "membership",
 			SubjectID:   record.Id,
@@ -308,6 +366,17 @@ func (s *Store) RemoveMember(ctx context.Context, actor Actor, membershipID stri
 			Details:     map[string]any{"user_id": target},
 		})
 	})
+	if err != nil {
+		return err
+	}
+
+	// Log only after the transaction commits so a rolled-back change is never
+	// reported as successful.
+	if s.logger != nil {
+		s.logger.DebugContext(ctx, "member removed", "membership_id", membershipID, "group_id", groupID)
+	}
+
+	return nil
 }
 
 // LeaveGroup deletes the actor's own membership. Leaving as the final owner of
@@ -317,7 +386,7 @@ func (s *Store) LeaveGroup(ctx context.Context, actor Actor, groupID string) err
 		return fmt.Errorf("store: leave group: %w", ErrForbidden)
 	}
 
-	return s.app.RunInTransaction(func(txApp core.App) error {
+	err := s.app.RunInTransaction(func(txApp core.App) error {
 		record, err := txApp.FindFirstRecordByFilter(
 			"group_memberships",
 			"group = {:group} && user = {:user}",
@@ -341,18 +410,28 @@ func (s *Store) LeaveGroup(ctx context.Context, actor Actor, groupID string) err
 			return fmt.Errorf("store: delete membership: %w", err)
 		}
 
-		if s.logger != nil {
-			s.logger.DebugContext(ctx, "membership left", "group_id", groupID)
-		}
-
 		return s.writeAudit(txApp, auditEvent{
-			Type:        "membership_left",
+			Type:        "membership_removed",
 			Actor:       actor,
 			SubjectType: "membership",
 			SubjectID:   record.Id,
 			GroupID:     groupID,
+			// The self marker keeps the leave path distinguishable now that
+			// both paths share one event type.
+			Details: map[string]any{"self": true},
 		})
 	})
+	if err != nil {
+		return err
+	}
+
+	// Log only after the transaction commits so a rolled-back change is never
+	// reported as successful.
+	if s.logger != nil {
+		s.logger.DebugContext(ctx, "membership left", "group_id", groupID)
+	}
+
+	return nil
 }
 
 // ensureOwner rejects an actor who is not an owner of groupID. The group must
@@ -417,6 +496,26 @@ func findInvitableUser(app core.App, userID string) (*core.Record, error) {
 	}
 
 	return user, nil
+}
+
+// ensureNotMember rejects an invitation target who already belongs to the
+// group. Accepting such an invitation would change nothing while writing an
+// invitation_accepted event.
+func ensureNotMember(app core.App, groupID, userID string) error {
+	_, err := app.FindFirstRecordByFilter(
+		"group_memberships",
+		"group = {:group} && user = {:user}",
+		dbx.Params{"group": groupID, "user": userID},
+	)
+	if err == nil {
+		return ErrAlreadyMember
+	}
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	return fmt.Errorf("store: find existing membership: %w", err)
 }
 
 // invitationTTLDays returns the configured invitation TTL in days.

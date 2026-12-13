@@ -21,6 +21,7 @@ const (
 	// second handler when OnServe runs more than once.
 	createInvitationRequestID = "unitedCreateInvitationRequest"
 	acceptInvitationRequestID = "unitedAcceptInvitationRequest"
+	deleteInvitationRequestID = "unitedDeleteInvitationRequest"
 	updateMembershipRequestID = "unitedUpdateMembershipRequest"
 	deleteMembershipRequestID = "unitedDeleteMembershipRequest"
 
@@ -50,6 +51,11 @@ func registerMembershipHooks(app core.App, st *store.Store) {
 	app.OnRecordUpdateRequest("group_invitations").Bind(&hook.Handler[*core.RecordRequestEvent]{
 		Id:   acceptInvitationRequestID,
 		Func: func(e *core.RecordRequestEvent) error { return acceptInvitationRequest(e, st) },
+	})
+
+	app.OnRecordDeleteRequest("group_invitations").Bind(&hook.Handler[*core.RecordRequestEvent]{
+		Id:   deleteInvitationRequestID,
+		Func: func(e *core.RecordRequestEvent) error { return deleteInvitationRequest(e, st) },
 	})
 
 	app.OnRecordUpdateRequest("group_memberships").Bind(&hook.Handler[*core.RecordRequestEvent]{
@@ -140,6 +146,29 @@ func acceptInvitationRequest(e *core.RecordRequestEvent, st *store.Store) error 
 	}
 
 	return e.JSON(http.StatusOK, record)
+}
+
+// deleteInvitationRequest revokes an invitation on behalf of an owner or the
+// invited user.
+//
+// It is a deliberate terminal replacement: the default delete handler would
+// delete the record without the store's ownership check or audit event, so
+// this handler never calls e.Next(). TestInvitationRevokeTerminal asserts that
+// the default delete did not run.
+func deleteInvitationRequest(e *core.RecordRequestEvent, st *store.Store) error {
+	if e.Auth == nil {
+		return e.UnauthorizedError("Authentication is required.", nil)
+	}
+
+	if err := st.RevokeInvitation(
+		e.Request.Context(),
+		requestActor(e),
+		e.Record.Id,
+	); err != nil {
+		return membershipError(e, err)
+	}
+
+	return e.NoContent(http.StatusNoContent)
 }
 
 // updateMembershipRequest changes only a membership role.
@@ -251,31 +280,35 @@ func requestActor(e *core.RecordRequestEvent) store.Actor {
 	}
 }
 
-// membershipError maps a store error to a static API error. The messages never
-// include an email address, a user identifier, a token, or a secret.
+// membershipAPIError maps one store sentinel to a static status and message.
+type membershipAPIError struct {
+	err     error
+	status  int
+	message string
+}
+
+// membershipAPIErrors is the static mapping from store errors to API errors.
+// No message includes an email address, a user identifier, a token, or a
+// secret.
+var membershipAPIErrors = []membershipAPIError{
+	{store.ErrFinalOwner, http.StatusConflict, "The group must keep at least one active owner."},
+	{store.ErrForbidden, http.StatusForbidden, "You are not allowed to manage this group's memberships."},
+	{store.ErrInvitationNotFound, http.StatusNotFound, "Invitation not found."},
+	{store.ErrInvitationExpired, http.StatusGone, "Invitation has expired."},
+	{store.ErrMembershipNotFound, http.StatusNotFound, "Membership not found."},
+	{store.ErrUserNotFound, http.StatusNotFound, "Invitation target not found."},
+	{store.ErrUserDisabled, http.StatusBadRequest, "The invited user is disabled."},
+	{store.ErrAlreadyMember, http.StatusConflict, "User is already a member of this group."},
+	{store.ErrInvalidRole, http.StatusBadRequest, "Membership role must be owner or member."},
+}
+
+// membershipError maps a store error to a static API error.
 func membershipError(e *core.RecordRequestEvent, err error) error {
-	switch {
-	case errors.Is(err, store.ErrFinalOwner):
-		return e.Error(
-			http.StatusConflict,
-			"The group must keep at least one active owner.",
-			nil,
-		)
-	case errors.Is(err, store.ErrForbidden):
-		return e.ForbiddenError("You are not allowed to manage this group's memberships.", nil)
-	case errors.Is(err, store.ErrInvitationNotFound):
-		return e.NotFoundError("Invitation not found.", nil)
-	case errors.Is(err, store.ErrInvitationExpired):
-		return e.Error(http.StatusGone, "Invitation has expired.", nil)
-	case errors.Is(err, store.ErrMembershipNotFound):
-		return e.NotFoundError("Membership not found.", nil)
-	case errors.Is(err, store.ErrUserNotFound):
-		return e.NotFoundError("Invitation target not found.", nil)
-	case errors.Is(err, store.ErrUserDisabled):
-		return e.BadRequestError("The invited user is disabled.", nil)
-	case errors.Is(err, store.ErrInvalidRole):
-		return e.BadRequestError("Membership role must be owner or member.", nil)
-	default:
-		return e.InternalServerError("Membership operation failed.", nil)
+	for _, mapped := range membershipAPIErrors {
+		if errors.Is(err, mapped.err) {
+			return e.Error(mapped.status, mapped.message, nil)
+		}
 	}
+
+	return e.InternalServerError("Membership operation failed.", nil)
 }
