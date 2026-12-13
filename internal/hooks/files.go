@@ -20,6 +20,9 @@ const denyDirectFileDownloadID = "unitedDenyDirectFileDownload"
 // inside OnServe before the chain continues.
 func Register(app core.App, st *store.Store) {
 	registerRecordHooks(app)
+	// Bind the owner state administration after the record hooks so it runs
+	// first and replaces the 2.7 rejection for a submitted status.
+	registerStatesAdminHooks(app, st)
 	registerEnrichHooks(app)
 	registerGroupHooks(app, st)
 	registerGroupLifecycleHooks(app, st)

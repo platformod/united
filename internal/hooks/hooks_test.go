@@ -917,8 +917,10 @@ func TestDirectStatePatchRejected(t *testing.T) {
 		field string
 		value string
 	}{
+		// A submitted status is the owner administration intent handled by
+		// Task 3.6 and covered by TestStateAdmin*. Every other lifecycle and
+		// lock field stays unreachable through the generic REST route.
 		{name: "current_version", field: "current_version", value: `""`},
-		{name: "status", field: "status", value: `"tombstoned"`},
 		{name: "tombstoned_at", field: "tombstoned_at", value: `"2026-12-13 00:00:00.000Z"`},
 		{name: "purged_at", field: "purged_at", value: `"2026-12-13 00:00:00.000Z"`},
 		{name: "lock_id", field: "lock_id", value: `"forged-lock"`},
