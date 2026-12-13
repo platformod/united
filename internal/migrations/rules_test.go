@@ -541,6 +541,24 @@ func (fx *rulesFixture) runCases(collection string, cases []ruleCase) {
 	}
 }
 
+// governedRequestHandlerIDs are the stable IDs of the Task 3.3 terminal request
+// handlers for invitations and memberships. This matrix proves the collection
+// rules underneath the API, so each scenario unbinds them before the request.
+// The IDs are duplicated on purpose, like the rule expressions above: renaming
+// a handler in internal/hooks must fail this test instead of silently changing
+// what it exercises.
+var governedRequestHandlerIDs = struct {
+	createInvitation string
+	acceptInvitation string
+	updateMembership string
+	deleteMembership string
+}{
+	createInvitation: "unitedCreateInvitationRequest",
+	acceptInvitation: "unitedAcceptInvitationRequest",
+	updateMembership: "unitedUpdateMembershipRequest",
+	deleteMembership: "unitedDeleteMembershipRequest",
+}
+
 func (fx *rulesFixture) runOne(t *testing.T, name string, tc ruleCase, method, path string) {
 	t.Helper()
 
@@ -572,6 +590,14 @@ func (fx *rulesFixture) runOne(t *testing.T, name string, tc ruleCase, method, p
 			ExpectedEvents:        tc.want.events,
 			TestAppFactory:        func(testing.TB) *pbtests.TestApp { return fx.newApp(t) },
 			DisableTestAppCleanup: true,
+			BeforeTestFunc: func(_ testing.TB, app *pbtests.TestApp, _ *core.ServeEvent) {
+				app.OnRecordCreateRequest().Unbind(governedRequestHandlerIDs.createInvitation)
+				app.OnRecordUpdateRequest().Unbind(
+					governedRequestHandlerIDs.acceptInvitation,
+					governedRequestHandlerIDs.updateMembership,
+				)
+				app.OnRecordDeleteRequest().Unbind(governedRequestHandlerIDs.deleteMembership)
+			},
 		}
 		scenario.Test(t)
 	})

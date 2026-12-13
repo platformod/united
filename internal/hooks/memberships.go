@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: MPL-2.0
+
+package hooks
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/apis"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/hook"
+
+	"github.com/platformod/united/internal/store"
+)
+
+const (
+	// Stable handler IDs replace a previous registration instead of stacking a
+	// second handler when OnServe runs more than once.
+	createInvitationRequestID = "unitedCreateInvitationRequest"
+	acceptInvitationRequestID = "unitedAcceptInvitationRequest"
+	updateMembershipRequestID = "unitedUpdateMembershipRequest"
+	deleteMembershipRequestID = "unitedDeleteMembershipRequest"
+
+	// requestIDHeader carries the caller-supplied request identifier.
+	requestIDHeader = "X-Request-ID"
+)
+
+// invitationImmutableFields may never change while an invitee accepts an
+// invitation. The store owns every one of them.
+var invitationImmutableFields = []string{
+	"group",
+	"user",
+	"email",
+	"invited_by",
+	"status",
+	"expires_at",
+}
+
+// registerMembershipHooks binds the invitation create/accept and membership
+// update/delete API routes to the governed store transactions.
+func registerMembershipHooks(app core.App, st *store.Store) {
+	app.OnRecordCreateRequest("group_invitations").Bind(&hook.Handler[*core.RecordRequestEvent]{
+		Id:   createInvitationRequestID,
+		Func: func(e *core.RecordRequestEvent) error { return createInvitationRequest(e, st) },
+	})
+
+	app.OnRecordUpdateRequest("group_invitations").Bind(&hook.Handler[*core.RecordRequestEvent]{
+		Id:   acceptInvitationRequestID,
+		Func: func(e *core.RecordRequestEvent) error { return acceptInvitationRequest(e, st) },
+	})
+
+	app.OnRecordUpdateRequest("group_memberships").Bind(&hook.Handler[*core.RecordRequestEvent]{
+		Id:   updateMembershipRequestID,
+		Func: func(e *core.RecordRequestEvent) error { return updateMembershipRequest(e, st) },
+	})
+
+	app.OnRecordDeleteRequest("group_memberships").Bind(&hook.Handler[*core.RecordRequestEvent]{
+		Id:   deleteMembershipRequestID,
+		Func: func(e *core.RecordRequestEvent) error { return deleteMembershipRequest(e, st) },
+	})
+}
+
+// createInvitationRequest performs the governed invitation create.
+//
+// It is a deliberate terminal replacement: the default create handler would
+// save the client-supplied record, including status, invited_by, and
+// expires_at. The store owns those fields, so this handler never calls
+// e.Next(). TestInvitationCreateTerminal asserts that the default create did
+// not run.
+func createInvitationRequest(e *core.RecordRequestEvent, st *store.Store) error {
+	if e.Auth == nil {
+		return e.UnauthorizedError("Authentication is required.", nil)
+	}
+
+	groupID := e.Record.GetString("group")
+	if groupID == "" {
+		return e.BadRequestError("An invitation needs a group.", nil)
+	}
+
+	userID, apiErr := invitationTarget(e)
+	if apiErr != nil {
+		return apiErr
+	}
+
+	invitation, err := st.Invite(e.Request.Context(), requestActor(e), groupID, userID)
+	if err != nil {
+		return membershipError(e, err)
+	}
+
+	record, err := e.App.FindRecordById("group_invitations", invitation.ID)
+	if err != nil {
+		return e.InternalServerError("Created invitation could not be loaded.", nil)
+	}
+
+	if err := apis.EnrichRecord(e.RequestEvent, record); err != nil {
+		return e.InternalServerError("Created invitation could not be enriched.", nil)
+	}
+
+	return e.JSON(http.StatusOK, record)
+}
+
+// acceptInvitationRequest lets the invitation's target user accept it.
+//
+// It is a deliberate terminal replacement: the default
+// update handler would save the client-supplied invitation fields, so this
+// handler never calls e.Next(). TestInvitationAcceptTerminal asserts that the
+// default update did not run.
+func acceptInvitationRequest(e *core.RecordRequestEvent, st *store.Store) error {
+	if e.Auth == nil {
+		return e.UnauthorizedError("Authentication is required.", nil)
+	}
+
+	original := e.Record.Original()
+
+	for _, field := range invitationImmutableFields {
+		if e.Record.GetString(field) != original.GetString(field) {
+			return e.BadRequestError("Invitation fields cannot change while accepting it.", nil)
+		}
+	}
+
+	membership, err := st.AcceptInvitation(
+		e.Request.Context(),
+		requestActor(e),
+		e.Record.Id,
+	)
+	if err != nil {
+		return membershipError(e, err)
+	}
+
+	record, err := e.App.FindRecordById("group_memberships", membership.ID)
+	if err != nil {
+		return e.InternalServerError("Created membership could not be loaded.", nil)
+	}
+
+	if err := apis.EnrichRecord(e.RequestEvent, record); err != nil {
+		return e.InternalServerError("Created membership could not be enriched.", nil)
+	}
+
+	return e.JSON(http.StatusOK, record)
+}
+
+// updateMembershipRequest changes only a membership role.
+//
+// It is a deliberate terminal replacement: the default update handler would
+// save the client-supplied membership fields, so this handler never calls
+// e.Next(). TestMembershipUpdateTerminal asserts that the default update did
+// not run.
+func updateMembershipRequest(e *core.RecordRequestEvent, st *store.Store) error {
+	if e.Auth == nil {
+		return e.UnauthorizedError("Authentication is required.", nil)
+	}
+
+	original := e.Record.Original()
+
+	if e.Record.GetString("user") != original.GetString("user") ||
+		e.Record.GetString("group") != original.GetString("group") {
+		return e.BadRequestError("Membership user and group cannot change.", nil)
+	}
+
+	err := st.SetMemberRole(
+		e.Request.Context(),
+		requestActor(e),
+		e.Record.Id,
+		e.Record.GetString("role"),
+	)
+	if err != nil {
+		return membershipError(e, err)
+	}
+
+	record, err := e.App.FindRecordById("group_memberships", e.Record.Id)
+	if err != nil {
+		return e.InternalServerError("Updated membership could not be loaded.", nil)
+	}
+
+	if err := apis.EnrichRecord(e.RequestEvent, record); err != nil {
+		return e.InternalServerError("Updated membership could not be enriched.", nil)
+	}
+
+	return e.JSON(http.StatusOK, record)
+}
+
+// deleteMembershipRequest removes another user's membership or lets the actor
+// leave the group.
+//
+// It is a deliberate terminal replacement: the default delete handler would
+// delete the record again and bypass the store's final-owner guard, so this
+// handler never calls e.Next(). TestMembershipRemove asserts that the default
+// delete did not run.
+func deleteMembershipRequest(e *core.RecordRequestEvent, st *store.Store) error {
+	if e.Auth == nil {
+		return e.UnauthorizedError("Authentication is required.", nil)
+	}
+
+	var err error
+
+	if !e.Auth.IsSuperuser() && e.Record.GetString("user") == e.Auth.Id {
+		err = st.LeaveGroup(e.Request.Context(), requestActor(e), e.Record.GetString("group"))
+	} else {
+		err = st.RemoveMember(e.Request.Context(), requestActor(e), e.Record.Id)
+	}
+
+	if err != nil {
+		return membershipError(e, err)
+	}
+
+	return e.NoContent(http.StatusNoContent)
+}
+
+// invitationTarget reads the submitted invitation target. A user relation ID
+// wins; otherwise an email is resolved to an existing user.
+func invitationTarget(e *core.RecordRequestEvent) (string, error) {
+	if userID := e.Record.GetString("user"); userID != "" {
+		return userID, nil
+	}
+
+	email := strings.TrimSpace(e.Record.GetString("email"))
+	if email == "" {
+		return "", e.BadRequestError("An invitation needs a user or an email address.", nil)
+	}
+
+	user, err := e.App.FindFirstRecordByFilter(
+		"users",
+		"email = {:email}",
+		dbx.Params{"email": email},
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", e.NotFoundError("No user matches that email address.", nil)
+		}
+
+		return "", e.InternalServerError("Invitation target could not be resolved.", nil)
+	}
+
+	return user.Id, nil
+}
+
+// requestActor builds the audit actor for one authenticated request.
+func requestActor(e *core.RecordRequestEvent) store.Actor {
+	actorType := "user"
+	if e.Auth.IsSuperuser() {
+		actorType = "superuser"
+	}
+
+	return store.Actor{
+		Type:      actorType,
+		ID:        e.Auth.Id,
+		RequestID: e.Request.Header.Get(requestIDHeader),
+	}
+}
+
+// membershipError maps a store error to a static API error. The messages never
+// include an email address, a user identifier, a token, or a secret.
+func membershipError(e *core.RecordRequestEvent, err error) error {
+	switch {
+	case errors.Is(err, store.ErrFinalOwner):
+		return e.Error(
+			http.StatusConflict,
+			"The group must keep at least one active owner.",
+			nil,
+		)
+	case errors.Is(err, store.ErrForbidden):
+		return e.ForbiddenError("You are not allowed to manage this group's memberships.", nil)
+	case errors.Is(err, store.ErrInvitationNotFound):
+		return e.NotFoundError("Invitation not found.", nil)
+	case errors.Is(err, store.ErrInvitationExpired):
+		return e.Error(http.StatusGone, "Invitation has expired.", nil)
+	case errors.Is(err, store.ErrMembershipNotFound):
+		return e.NotFoundError("Membership not found.", nil)
+	case errors.Is(err, store.ErrUserNotFound):
+		return e.NotFoundError("Invitation target not found.", nil)
+	case errors.Is(err, store.ErrUserDisabled):
+		return e.BadRequestError("The invited user is disabled.", nil)
+	case errors.Is(err, store.ErrInvalidRole):
+		return e.BadRequestError("Membership role must be owner or member.", nil)
+	default:
+		return e.InternalServerError("Membership operation failed.", nil)
+	}
+}
