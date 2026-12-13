@@ -50,6 +50,7 @@ const (
 	principalMember
 	principalMemberBoth
 	principalOwner
+	principalCrossOwner
 	principalSuperuser
 )
 
@@ -60,6 +61,7 @@ var allPrincipals = []principalRole{
 	principalMember,
 	principalMemberBoth,
 	principalOwner,
+	principalCrossOwner,
 	principalSuperuser,
 }
 
@@ -75,6 +77,8 @@ func (p principalRole) String() string {
 		return "member-of-both"
 	case principalOwner:
 		return "owner"
+	case principalCrossOwner:
+		return "owner-a-member-b"
 	case principalSuperuser:
 		return "superuser"
 	}
@@ -131,10 +135,14 @@ type rulesFixture struct {
 	membershipMemberA *core.Record
 	membershipBothA   *core.Record
 	membershipBothB   *core.Record
+
+	membershipCrossOwnerA *core.Record
+	membershipCrossOwnerB *core.Record
 }
 
 // newRulesFixture builds a seeded template with two groups, a user in both, a
-// verified non-member, a member, an owner, and a superuser.
+// verified non-member, a member, an owner, an owner of A who is a member of B,
+// and a superuser.
 func newRulesFixture(t *testing.T) *rulesFixture {
 	t.Helper()
 
@@ -161,13 +169,22 @@ func newRulesFixture(t *testing.T) *rulesFixture {
 	fx.users[principalMember] = fx.saveUser("member@example.com")
 	fx.users[principalMemberBoth] = fx.saveUser("member-both@example.com")
 	fx.users[principalOwner] = fx.saveUser("owner@example.com")
+	fx.users[principalCrossOwner] = fx.saveUser("owner-a-member-b@example.com")
 
 	fx.membershipOwnerA = fx.saveMembership(fx.users[principalOwner], fx.groupA, "owner")
 	fx.membershipMemberA = fx.saveMembership(fx.users[principalMember], fx.groupA, "member")
 	fx.membershipBothA = fx.saveMembership(fx.users[principalMemberBoth], fx.groupA, "member")
 	fx.membershipBothB = fx.saveMembership(fx.users[principalMemberBoth], fx.groupB, "member")
+	fx.membershipCrossOwnerA = fx.saveMembership(fx.users[principalCrossOwner], fx.groupA, "owner")
+	fx.membershipCrossOwnerB = fx.saveMembership(fx.users[principalCrossOwner], fx.groupB, "member")
 
-	for _, p := range []principalRole{principalNonMember, principalMember, principalMemberBoth, principalOwner} {
+	for _, p := range []principalRole{
+		principalNonMember,
+		principalMember,
+		principalMemberBoth,
+		principalOwner,
+		principalCrossOwner,
+	} {
 		fx.tokens[p] = fx.authToken(fx.users[p])
 	}
 
@@ -426,6 +443,16 @@ func listWithout(ids ...string) expected {
 	return e
 }
 
+// allowListWithout allows the list but proves the excluded records stay hidden.
+func allowListWithout(present string, absent ...string) expected {
+	e := allowList(present)
+	for _, id := range absent {
+		e.notContains = append(e.notContains, quotedID(id))
+	}
+
+	return e
+}
+
 func allowDelete() expected {
 	return expected{
 		status: http.StatusNoContent,
@@ -589,6 +616,7 @@ func (fx *rulesFixture) groupsCases() []ruleCase {
 		{actionList, principalMember, "", nil, allowList(a)},
 		{actionList, principalMemberBoth, "", nil, allowList(a, b)},
 		{actionList, principalOwner, "", nil, allowList(a)},
+		{actionList, principalCrossOwner, "", nil, allowList(a, b)},
 		{actionList, principalSuperuser, "", nil, allowList(a, b)},
 
 		{actionView, principalAnonymous, a, nil, viewDenied()},
@@ -596,6 +624,7 @@ func (fx *rulesFixture) groupsCases() []ruleCase {
 		{actionView, principalMember, a, nil, allow(actionView, a)},
 		{actionView, principalMemberBoth, a, nil, allow(actionView, a)},
 		{actionView, principalOwner, a, nil, allow(actionView, a)},
+		{actionView, principalCrossOwner, a, nil, allow(actionView, a)},
 		{actionView, principalSuperuser, a, nil, allow(actionView, a)},
 
 		{actionView, principalAnonymous, b, nil, viewDenied()},
@@ -603,6 +632,7 @@ func (fx *rulesFixture) groupsCases() []ruleCase {
 		{actionView, principalMember, b, nil, viewDenied()},
 		{actionView, principalMemberBoth, b, nil, allow(actionView, b)},
 		{actionView, principalOwner, b, nil, viewDenied()},
+		{actionView, principalCrossOwner, b, nil, allow(actionView, b)},
 		{actionView, principalSuperuser, b, nil, allow(actionView, b)},
 
 		{actionCreate, principalAnonymous, "", create("anon"), createDenied()},
@@ -610,6 +640,7 @@ func (fx *rulesFixture) groupsCases() []ruleCase {
 		{actionCreate, principalMember, "", create("member"), allow(actionCreate)},
 		{actionCreate, principalMemberBoth, "", create("member-both"), allow(actionCreate)},
 		{actionCreate, principalOwner, "", create("owner"), allow(actionCreate)},
+		{actionCreate, principalCrossOwner, "", create("owner-a-member-b"), allow(actionCreate)},
 		{actionCreate, principalSuperuser, "", create("superuser"), allow(actionCreate)},
 
 		{actionUpdate, principalAnonymous, a, emptyBody(), updateDenied()},
@@ -617,23 +648,31 @@ func (fx *rulesFixture) groupsCases() []ruleCase {
 		{actionUpdate, principalMember, a, emptyBody(), updateDenied()},
 		{actionUpdate, principalMemberBoth, a, emptyBody(), updateDenied()},
 		{actionUpdate, principalOwner, a, emptyBody(), allow(actionUpdate, a)},
+		{actionUpdate, principalCrossOwner, a, emptyBody(), allow(actionUpdate, a)},
 		{actionUpdate, principalSuperuser, a, emptyBody(), allow(actionUpdate, a)},
+
+		// The owner role does not cross the group boundary: owner of A is only
+		// a member of B, so B's owner-only update rule must deny.
+		{actionUpdate, principalCrossOwner, b, emptyBody(), updateDenied()},
 
 		{actionDelete, principalAnonymous, spare.Id, nil, forbidden()},
 		{actionDelete, principalNonMember, spare.Id, nil, forbidden()},
 		{actionDelete, principalMember, spare.Id, nil, forbidden()},
 		{actionDelete, principalMemberBoth, spare.Id, nil, forbidden()},
 		{actionDelete, principalOwner, spare.Id, nil, forbidden()},
+		{actionDelete, principalCrossOwner, spare.Id, nil, forbidden()},
 		{actionDelete, principalSuperuser, spare.Id, nil, allowDelete()},
 	}
 }
 
+//nolint:funlen // The matrix is one table per collection.
 func (fx *rulesFixture) groupMembershipCases() []ruleCase {
 	a := fx.groupA.Id
 	memberA := fx.membershipMemberA.Id
 	bothB := fx.membershipBothB.Id
 	ownerA := fx.membershipOwnerA.Id
 	bothA := fx.membershipBothA.Id
+	crossB := fx.membershipCrossOwnerB.Id
 	subjectA := fx.saveUser("subject-a@example.com")
 	subjectA2 := fx.saveUser("subject-a2@example.com")
 	subjectB := fx.saveUser("subject-b@example.com")
@@ -650,6 +689,7 @@ func (fx *rulesFixture) groupMembershipCases() []ruleCase {
 		{actionList, principalMember, "", nil, allowList(memberA)},
 		{actionList, principalMemberBoth, "", nil, allowList(memberA, bothB)},
 		{actionList, principalOwner, "", nil, allowList(memberA)},
+		{actionList, principalCrossOwner, "", nil, allowList(memberA, bothB)},
 		{actionList, principalSuperuser, "", nil, allowList(memberA, bothB)},
 
 		{actionView, principalAnonymous, memberA, nil, viewDenied()},
@@ -657,6 +697,7 @@ func (fx *rulesFixture) groupMembershipCases() []ruleCase {
 		{actionView, principalMember, memberA, nil, allow(actionView, memberA)},
 		{actionView, principalMemberBoth, memberA, nil, allow(actionView, memberA)},
 		{actionView, principalOwner, memberA, nil, allow(actionView, memberA)},
+		{actionView, principalCrossOwner, memberA, nil, allow(actionView, memberA)},
 		{actionView, principalSuperuser, memberA, nil, allow(actionView, memberA)},
 
 		{actionView, principalAnonymous, bothB, nil, viewDenied()},
@@ -664,6 +705,7 @@ func (fx *rulesFixture) groupMembershipCases() []ruleCase {
 		{actionView, principalMember, bothB, nil, viewDenied()},
 		{actionView, principalMemberBoth, bothB, nil, allow(actionView, bothB)},
 		{actionView, principalOwner, bothB, nil, viewDenied()},
+		{actionView, principalCrossOwner, bothB, nil, allow(actionView, bothB)},
 		{actionView, principalSuperuser, bothB, nil, allow(actionView, bothB)},
 
 		{actionCreate, principalAnonymous, "", create, forbidden()},
@@ -671,6 +713,7 @@ func (fx *rulesFixture) groupMembershipCases() []ruleCase {
 		{actionCreate, principalMember, "", create, forbidden()},
 		{actionCreate, principalMemberBoth, "", create, forbidden()},
 		{actionCreate, principalOwner, "", create, forbidden()},
+		{actionCreate, principalCrossOwner, "", create, forbidden()},
 		{actionCreate, principalSuperuser, "", create, allow(actionCreate)},
 
 		{actionUpdate, principalAnonymous, memberA, emptyBody(), updateDenied()},
@@ -678,13 +721,22 @@ func (fx *rulesFixture) groupMembershipCases() []ruleCase {
 		{actionUpdate, principalMember, memberA, emptyBody(), updateDenied()},
 		{actionUpdate, principalMemberBoth, memberA, emptyBody(), updateDenied()},
 		{actionUpdate, principalOwner, memberA, emptyBody(), allow(actionUpdate, memberA)},
+		{actionUpdate, principalCrossOwner, memberA, emptyBody(), allow(actionUpdate, memberA)},
 		{actionUpdate, principalSuperuser, memberA, emptyBody(), allow(actionUpdate, memberA)},
+
+		// Owner of A is only a member of B, so B's owner-only update and
+		// delete-of-another-membership rules must deny.
+		{actionUpdate, principalCrossOwner, bothB, emptyBody(), updateDenied()},
 
 		{actionDelete, principalAnonymous, memberA, nil, viewDenied()},
 		{actionDelete, principalNonMember, ownerA, nil, viewDenied()},
+		{actionDelete, principalMember, ownerA, nil, viewDenied()},
 		{actionDelete, principalMember, memberA, nil, allowDelete()},
 		{actionDelete, principalMemberBoth, bothA, nil, allowDelete()},
 		{actionDelete, principalOwner, subjectAMembership.Id, nil, allowDelete()},
+		{actionDelete, principalCrossOwner, subjectAMembership.Id, nil, allowDelete()},
+		{actionDelete, principalCrossOwner, bothB, nil, viewDenied()},
+		{actionDelete, principalCrossOwner, crossB, nil, allowDelete()},
 		{actionDelete, principalSuperuser, subjectBMembership.Id, nil, allowDelete()},
 	}
 }
@@ -695,6 +747,8 @@ func (fx *rulesFixture) groupInvitationCases() []ruleCase {
 	subjectInvB := fx.saveUser("invite-subject-b@example.com")
 	subjectOwner := fx.saveUser("invite-subject-owner@example.com")
 	subjectSuper := fx.saveUser("invite-subject-super@example.com")
+	subjectCrossA := fx.saveUser("invite-subject-cross-a@example.com")
+	subjectCrossB := fx.saveUser("invite-subject-cross-b@example.com")
 
 	invA := fx.saveInvitation(fx.groupA, subjectInvA)
 	invB := fx.saveInvitation(fx.groupB, subjectInvB)
@@ -702,11 +756,22 @@ func (fx *rulesFixture) groupInvitationCases() []ruleCase {
 	invMember := fx.saveInvitation(fx.groupA, fx.users[principalMember])
 	invBoth := fx.saveInvitation(fx.groupA, fx.users[principalMemberBoth])
 	invNonMember := fx.saveInvitation(fx.groupA, fx.users[principalNonMember])
+	invCrossOwner := fx.saveInvitation(fx.groupB, fx.users[principalCrossOwner])
 	invSuper := fx.saveInvitation(fx.groupB, subjectSuper)
 
 	createOwner := jsonBody(fmt.Sprintf(
 		`{"group":%q,"user":%q,"email":%q,"invited_by":%q,"expires_at":%q}`,
 		fx.groupA.Id, subjectOwner.Id, subjectOwner.Email(), fx.users[principalOwner].Id,
+		time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+	))
+	createCrossA := jsonBody(fmt.Sprintf(
+		`{"group":%q,"user":%q,"email":%q,"invited_by":%q,"expires_at":%q}`,
+		fx.groupA.Id, subjectCrossA.Id, subjectCrossA.Email(), fx.users[principalCrossOwner].Id,
+		time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+	))
+	createCrossB := jsonBody(fmt.Sprintf(
+		`{"group":%q,"user":%q,"email":%q,"invited_by":%q,"expires_at":%q}`,
+		fx.groupB.Id, subjectCrossB.Id, subjectCrossB.Email(), fx.users[principalCrossOwner].Id,
 		time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
 	))
 	createSuper := jsonBody(fmt.Sprintf(
@@ -721,6 +786,7 @@ func (fx *rulesFixture) groupInvitationCases() []ruleCase {
 		{actionList, principalMember, "", nil, listWithout(invA.Id, invB.Id)},
 		{actionList, principalMemberBoth, "", nil, listWithout(invA.Id, invB.Id)},
 		{actionList, principalOwner, "", nil, allowList(invA.Id)},
+		{actionList, principalCrossOwner, "", nil, allowListWithout(invA.Id, invB.Id)},
 		{actionList, principalSuperuser, "", nil, allowList(invA.Id, invB.Id)},
 
 		{actionView, principalAnonymous, invA.Id, nil, viewDenied()},
@@ -728,6 +794,7 @@ func (fx *rulesFixture) groupInvitationCases() []ruleCase {
 		{actionView, principalMember, invA.Id, nil, viewDenied()},
 		{actionView, principalMemberBoth, invA.Id, nil, viewDenied()},
 		{actionView, principalOwner, invA.Id, nil, allow(actionView, invA.Id)},
+		{actionView, principalCrossOwner, invA.Id, nil, allow(actionView, invA.Id)},
 		{actionView, principalSuperuser, invA.Id, nil, allow(actionView, invA.Id)},
 
 		{actionView, principalAnonymous, invB.Id, nil, viewDenied()},
@@ -735,6 +802,8 @@ func (fx *rulesFixture) groupInvitationCases() []ruleCase {
 		{actionView, principalMember, invB.Id, nil, viewDenied()},
 		{actionView, principalMemberBoth, invB.Id, nil, viewDenied()},
 		{actionView, principalOwner, invB.Id, nil, viewDenied()},
+		{actionView, principalCrossOwner, invB.Id, nil, viewDenied()},
+		{actionView, principalCrossOwner, invCrossOwner.Id, nil, allow(actionView, invCrossOwner.Id)},
 		{actionView, principalSuperuser, invB.Id, nil, allow(actionView, invB.Id)},
 
 		{actionCreate, principalAnonymous, "", createOwner, createDenied()},
@@ -742,6 +811,9 @@ func (fx *rulesFixture) groupInvitationCases() []ruleCase {
 		{actionCreate, principalMember, "", createOwner, createDenied()},
 		{actionCreate, principalMemberBoth, "", createOwner, createDenied()},
 		{actionCreate, principalOwner, "", createOwner, allow(actionCreate)},
+		{actionCreate, principalCrossOwner, "", createCrossA, allow(actionCreate)},
+		// Owner of A is not owner of B, so B's owner-only create rule denies.
+		{actionCreate, principalCrossOwner, "", createCrossB, createDenied()},
 		{actionCreate, principalSuperuser, "", createSuper, allow(actionCreate)},
 
 		{actionUpdate, principalAnonymous, invA.Id, emptyBody(), updateDenied()},
@@ -749,17 +821,24 @@ func (fx *rulesFixture) groupInvitationCases() []ruleCase {
 		{actionUpdate, principalMember, invMember.Id, emptyBody(), allow(actionUpdate, invMember.Id)},
 		{actionUpdate, principalMemberBoth, invBoth.Id, emptyBody(), allow(actionUpdate, invBoth.Id)},
 		{actionUpdate, principalOwner, invOwner.Id, emptyBody(), allow(actionUpdate, invOwner.Id)},
+		{actionUpdate, principalCrossOwner, invCrossOwner.Id, emptyBody(), allow(actionUpdate, invCrossOwner.Id)},
+		{actionUpdate, principalCrossOwner, invB.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalSuperuser, invA.Id, emptyBody(), allow(actionUpdate, invA.Id)},
 
 		{actionDelete, principalAnonymous, invA.Id, nil, updateDenied()},
 		{actionDelete, principalNonMember, invNonMember.Id, nil, allowDelete()},
 		{actionDelete, principalMember, invMember.Id, nil, allowDelete()},
+		{actionDelete, principalMember, invA.Id, nil, updateDenied()},
 		{actionDelete, principalMemberBoth, invBoth.Id, nil, allowDelete()},
 		{actionDelete, principalOwner, invA.Id, nil, allowDelete()},
+		{actionDelete, principalCrossOwner, invA.Id, nil, allowDelete()},
+		{actionDelete, principalCrossOwner, invB.Id, nil, updateDenied()},
+		{actionDelete, principalCrossOwner, invCrossOwner.Id, nil, allowDelete()},
 		{actionDelete, principalSuperuser, invSuper.Id, nil, allowDelete()},
 	}
 }
 
+//nolint:funlen // The matrix is one table per collection.
 func (fx *rulesFixture) terraformCredentialCases() []ruleCase {
 	groupC := fx.saveGroup("credential-spare-delete")
 	groupD := fx.saveGroup("credential-spare-create")
@@ -778,6 +857,7 @@ func (fx *rulesFixture) terraformCredentialCases() []ruleCase {
 		{actionList, principalMember, "", nil, listWithout(credA.Id, credB.Id)},
 		{actionList, principalMemberBoth, "", nil, listWithout(credA.Id, credB.Id)},
 		{actionList, principalOwner, "", nil, allowList(credA.Id)},
+		{actionList, principalCrossOwner, "", nil, allowListWithout(credA.Id, credB.Id)},
 		{actionList, principalSuperuser, "", nil, allowList(credA.Id, credB.Id)},
 
 		{actionView, principalAnonymous, credA.Id, nil, viewDenied()},
@@ -785,6 +865,7 @@ func (fx *rulesFixture) terraformCredentialCases() []ruleCase {
 		{actionView, principalMember, credA.Id, nil, viewDenied()},
 		{actionView, principalMemberBoth, credA.Id, nil, viewDenied()},
 		{actionView, principalOwner, credA.Id, nil, allow(actionView, credA.Id)},
+		{actionView, principalCrossOwner, credA.Id, nil, allow(actionView, credA.Id)},
 		{actionView, principalSuperuser, credA.Id, nil, allow(actionView, credA.Id)},
 
 		{actionView, principalAnonymous, credB.Id, nil, viewDenied()},
@@ -792,6 +873,8 @@ func (fx *rulesFixture) terraformCredentialCases() []ruleCase {
 		{actionView, principalMember, credB.Id, nil, viewDenied()},
 		{actionView, principalMemberBoth, credB.Id, nil, viewDenied()},
 		{actionView, principalOwner, credB.Id, nil, viewDenied()},
+		// Owner of A is a plain member of B, so B's owner-only rules deny.
+		{actionView, principalCrossOwner, credB.Id, nil, viewDenied()},
 		{actionView, principalSuperuser, credB.Id, nil, allow(actionView, credB.Id)},
 
 		{actionCreate, principalAnonymous, "", create, forbidden()},
@@ -799,6 +882,7 @@ func (fx *rulesFixture) terraformCredentialCases() []ruleCase {
 		{actionCreate, principalMember, "", create, forbidden()},
 		{actionCreate, principalMemberBoth, "", create, forbidden()},
 		{actionCreate, principalOwner, "", create, forbidden()},
+		{actionCreate, principalCrossOwner, "", create, forbidden()},
 		{actionCreate, principalSuperuser, "", create, allow(actionCreate)},
 
 		{actionUpdate, principalAnonymous, credA.Id, emptyBody(), updateDenied()},
@@ -806,6 +890,8 @@ func (fx *rulesFixture) terraformCredentialCases() []ruleCase {
 		{actionUpdate, principalMember, credA.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalMemberBoth, credA.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalOwner, credA.Id, emptyBody(), allow(actionUpdate, credA.Id)},
+		{actionUpdate, principalCrossOwner, credA.Id, emptyBody(), allow(actionUpdate, credA.Id)},
+		{actionUpdate, principalCrossOwner, credB.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalSuperuser, credA.Id, emptyBody(), allow(actionUpdate, credA.Id)},
 
 		{actionDelete, principalAnonymous, credA.Id, nil, forbidden()},
@@ -813,6 +899,7 @@ func (fx *rulesFixture) terraformCredentialCases() []ruleCase {
 		{actionDelete, principalMember, credA.Id, nil, forbidden()},
 		{actionDelete, principalMemberBoth, credA.Id, nil, forbidden()},
 		{actionDelete, principalOwner, credA.Id, nil, forbidden()},
+		{actionDelete, principalCrossOwner, credA.Id, nil, forbidden()},
 		{actionDelete, principalSuperuser, credSpare.Id, nil, allowDelete()},
 	}
 }
@@ -832,6 +919,7 @@ func (fx *rulesFixture) logicalStateCases() []ruleCase {
 		{actionList, principalMember, "", nil, allowList(stateA.Id)},
 		{actionList, principalMemberBoth, "", nil, allowList(stateA.Id, stateB.Id)},
 		{actionList, principalOwner, "", nil, allowList(stateA.Id)},
+		{actionList, principalCrossOwner, "", nil, allowList(stateA.Id, stateB.Id)},
 		{actionList, principalSuperuser, "", nil, allowList(stateA.Id, stateB.Id)},
 
 		{actionView, principalAnonymous, stateA.Id, nil, viewDenied()},
@@ -839,6 +927,7 @@ func (fx *rulesFixture) logicalStateCases() []ruleCase {
 		{actionView, principalMember, stateA.Id, nil, allow(actionView, stateA.Id)},
 		{actionView, principalMemberBoth, stateA.Id, nil, allow(actionView, stateA.Id)},
 		{actionView, principalOwner, stateA.Id, nil, allow(actionView, stateA.Id)},
+		{actionView, principalCrossOwner, stateA.Id, nil, allow(actionView, stateA.Id)},
 		{actionView, principalSuperuser, stateA.Id, nil, allow(actionView, stateA.Id)},
 
 		{actionView, principalAnonymous, stateB.Id, nil, viewDenied()},
@@ -846,6 +935,7 @@ func (fx *rulesFixture) logicalStateCases() []ruleCase {
 		{actionView, principalMember, stateB.Id, nil, viewDenied()},
 		{actionView, principalMemberBoth, stateB.Id, nil, allow(actionView, stateB.Id)},
 		{actionView, principalOwner, stateB.Id, nil, viewDenied()},
+		{actionView, principalCrossOwner, stateB.Id, nil, allow(actionView, stateB.Id)},
 		{actionView, principalSuperuser, stateB.Id, nil, allow(actionView, stateB.Id)},
 
 		{actionCreate, principalAnonymous, "", create, forbidden()},
@@ -853,6 +943,7 @@ func (fx *rulesFixture) logicalStateCases() []ruleCase {
 		{actionCreate, principalMember, "", create, forbidden()},
 		{actionCreate, principalMemberBoth, "", create, forbidden()},
 		{actionCreate, principalOwner, "", create, forbidden()},
+		{actionCreate, principalCrossOwner, "", create, forbidden()},
 		{actionCreate, principalSuperuser, "", create, allow(actionCreate)},
 
 		{actionUpdate, principalAnonymous, stateA.Id, emptyBody(), updateDenied()},
@@ -860,6 +951,9 @@ func (fx *rulesFixture) logicalStateCases() []ruleCase {
 		{actionUpdate, principalMember, stateA.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalMemberBoth, stateA.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalOwner, stateA.Id, emptyBody(), allow(actionUpdate, stateA.Id)},
+		{actionUpdate, principalCrossOwner, stateA.Id, emptyBody(), allow(actionUpdate, stateA.Id)},
+		// Owner of A is only a member of B, so B's owner-only update rule denies.
+		{actionUpdate, principalCrossOwner, stateB.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalSuperuser, stateA.Id, emptyBody(), allow(actionUpdate, stateA.Id)},
 
 		{actionDelete, principalAnonymous, stateA.Id, nil, forbidden()},
@@ -867,6 +961,7 @@ func (fx *rulesFixture) logicalStateCases() []ruleCase {
 		{actionDelete, principalMember, stateA.Id, nil, forbidden()},
 		{actionDelete, principalMemberBoth, stateA.Id, nil, forbidden()},
 		{actionDelete, principalOwner, stateA.Id, nil, forbidden()},
+		{actionDelete, principalCrossOwner, stateA.Id, nil, forbidden()},
 		{actionDelete, principalSuperuser, spare.Id, nil, allowDelete()},
 	}
 }
@@ -886,6 +981,7 @@ func (fx *rulesFixture) stateVersionCases() []ruleCase {
 		{actionList, principalMember, "", nil, allowList(versionA.Id)},
 		{actionList, principalMemberBoth, "", nil, allowList(versionA.Id, versionB.Id)},
 		{actionList, principalOwner, "", nil, allowList(versionA.Id)},
+		{actionList, principalCrossOwner, "", nil, allowList(versionA.Id, versionB.Id)},
 		{actionList, principalSuperuser, "", nil, allowList(versionA.Id, versionB.Id)},
 
 		{actionView, principalAnonymous, versionA.Id, nil, viewDenied()},
@@ -893,6 +989,7 @@ func (fx *rulesFixture) stateVersionCases() []ruleCase {
 		{actionView, principalMember, versionA.Id, nil, allow(actionView, versionA.Id)},
 		{actionView, principalMemberBoth, versionA.Id, nil, allow(actionView, versionA.Id)},
 		{actionView, principalOwner, versionA.Id, nil, allow(actionView, versionA.Id)},
+		{actionView, principalCrossOwner, versionA.Id, nil, allow(actionView, versionA.Id)},
 		{actionView, principalSuperuser, versionA.Id, nil, allow(actionView, versionA.Id)},
 
 		{actionView, principalAnonymous, versionB.Id, nil, viewDenied()},
@@ -900,6 +997,7 @@ func (fx *rulesFixture) stateVersionCases() []ruleCase {
 		{actionView, principalMember, versionB.Id, nil, viewDenied()},
 		{actionView, principalMemberBoth, versionB.Id, nil, allow(actionView, versionB.Id)},
 		{actionView, principalOwner, versionB.Id, nil, viewDenied()},
+		{actionView, principalCrossOwner, versionB.Id, nil, allow(actionView, versionB.Id)},
 		{actionView, principalSuperuser, versionB.Id, nil, allow(actionView, versionB.Id)},
 
 		{actionCreate, principalAnonymous, "", create, forbidden()},
@@ -907,6 +1005,7 @@ func (fx *rulesFixture) stateVersionCases() []ruleCase {
 		{actionCreate, principalMember, "", create, forbidden()},
 		{actionCreate, principalMemberBoth, "", create, forbidden()},
 		{actionCreate, principalOwner, "", create, forbidden()},
+		{actionCreate, principalCrossOwner, "", create, forbidden()},
 		{actionCreate, principalSuperuser, "", create, allow(actionCreate)},
 
 		{actionUpdate, principalAnonymous, versionA.Id, emptyBody(), forbidden()},
@@ -914,6 +1013,7 @@ func (fx *rulesFixture) stateVersionCases() []ruleCase {
 		{actionUpdate, principalMember, versionA.Id, emptyBody(), forbidden()},
 		{actionUpdate, principalMemberBoth, versionA.Id, emptyBody(), forbidden()},
 		{actionUpdate, principalOwner, versionA.Id, emptyBody(), forbidden()},
+		{actionUpdate, principalCrossOwner, versionA.Id, emptyBody(), forbidden()},
 		{actionUpdate, principalSuperuser, versionA.Id, emptyBody(), allow(actionUpdate, versionA.Id)},
 
 		{actionDelete, principalAnonymous, versionA.Id, nil, forbidden()},
@@ -921,6 +1021,7 @@ func (fx *rulesFixture) stateVersionCases() []ruleCase {
 		{actionDelete, principalMember, versionA.Id, nil, forbidden()},
 		{actionDelete, principalMemberBoth, versionA.Id, nil, forbidden()},
 		{actionDelete, principalOwner, versionA.Id, nil, forbidden()},
+		{actionDelete, principalCrossOwner, versionA.Id, nil, forbidden()},
 		{actionDelete, principalSuperuser, spare.Id, nil, allowDelete()},
 	}
 }
@@ -1026,6 +1127,7 @@ func (fx *rulesFixture) userCases() []ruleCase {
 	nonMemberID := fx.users[principalNonMember].Id
 	memberID := fx.users[principalMember].Id
 	bothID := fx.users[principalMemberBoth].Id
+	crossID := fx.users[principalCrossOwner].Id
 
 	create := jsonBody(fmt.Sprintf(
 		`{"email":"created-user@example.com","password":%q,"passwordConfirm":%q}`,
@@ -1038,6 +1140,7 @@ func (fx *rulesFixture) userCases() []ruleCase {
 		{actionList, principalMember, "", nil, listWithout(ownerID)},
 		{actionList, principalMemberBoth, "", nil, listWithout(ownerID)},
 		{actionList, principalOwner, "", nil, allowList(ownerID)},
+		{actionList, principalCrossOwner, "", nil, allowList(crossID)},
 		{actionList, principalSuperuser, "", nil, allowList(ownerID, nonMemberID)},
 
 		{actionView, principalAnonymous, ownerID, nil, viewDenied()},
@@ -1045,13 +1148,18 @@ func (fx *rulesFixture) userCases() []ruleCase {
 		{actionView, principalMember, memberID, nil, allow(actionView, memberID)},
 		{actionView, principalMemberBoth, bothID, nil, allow(actionView, bothID)},
 		{actionView, principalOwner, ownerID, nil, allow(actionView, ownerID)},
+		{actionView, principalCrossOwner, crossID, nil, allow(actionView, crossID)},
 		{actionView, principalSuperuser, ownerID, nil, allow(actionView, ownerID)},
+
+		// A signed-in user cannot read another user's record.
+		{actionView, principalMember, ownerID, nil, viewDenied()},
 
 		{actionCreate, principalAnonymous, "", create, forbidden()},
 		{actionCreate, principalNonMember, "", create, forbidden()},
 		{actionCreate, principalMember, "", create, forbidden()},
 		{actionCreate, principalMemberBoth, "", create, forbidden()},
 		{actionCreate, principalOwner, "", create, forbidden()},
+		{actionCreate, principalCrossOwner, "", create, forbidden()},
 		{actionCreate, principalSuperuser, "", create, allow(actionCreate)},
 
 		{actionUpdate, principalAnonymous, ownerID, emptyBody(), updateDenied()},
@@ -1059,14 +1167,22 @@ func (fx *rulesFixture) userCases() []ruleCase {
 		{actionUpdate, principalMember, memberID, emptyBody(), allow(actionUpdate, memberID)},
 		{actionUpdate, principalMemberBoth, bothID, emptyBody(), allow(actionUpdate, bothID)},
 		{actionUpdate, principalOwner, ownerID, emptyBody(), allow(actionUpdate, ownerID)},
+		{actionUpdate, principalCrossOwner, crossID, emptyBody(), allow(actionUpdate, crossID)},
 		{actionUpdate, principalSuperuser, ownerID, emptyBody(), allow(actionUpdate, ownerID)},
+
+		// A signed-in user cannot change another user's record.
+		{actionUpdate, principalMember, ownerID, emptyBody(), updateDenied()},
 
 		{actionDelete, principalAnonymous, ownerID, nil, updateDenied()},
 		{actionDelete, principalNonMember, nonMemberID, nil, allowDelete()},
 		{actionDelete, principalMember, memberID, nil, allowDelete()},
 		{actionDelete, principalMemberBoth, bothID, nil, allowDelete()},
 		{actionDelete, principalOwner, ownerID, nil, allowDelete()},
+		{actionDelete, principalCrossOwner, crossID, nil, allowDelete()},
 		{actionDelete, principalSuperuser, spare.Id, nil, allowDelete()},
+
+		// A signed-in user cannot delete another user's record.
+		{actionDelete, principalMember, ownerID, nil, updateDenied()},
 	}
 }
 

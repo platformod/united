@@ -1229,9 +1229,11 @@ Expected: FAIL because all rules are still `nil`.
 Set the rules to the expressions in the table below. Define two constants and substitute the group reference per collection:
 
 ```text
-member(G) = @collection.group_memberships:m.user = @request.auth.id && @collection.group_memberships:m.group = G
-owner(G)  = @collection.group_memberships:o.user = @request.auth.id && @collection.group_memberships:o.group = G && @collection.group_memberships:o.role = "owner"
+member(G) = @collection.group_memberships:m.user ?= @request.auth.id && @collection.group_memberships:m.group ?= G
+owner(G)  = @collection.group_memberships:o.user ?= @request.auth.id && @collection.group_memberships:o.group ?= G && @collection.group_memberships:o.role ?= "owner"
 ```
+
+`?=` is required because it keeps all `@collection` conditions on the same joined membership row, whereas `=` becomes table-wide universal quantification.
 
 `G` is `id` for `groups`, `group` for `group_memberships`, `group_invitations`, `terraform_credentials`, and `logical_states`, and `logical_state.group` for `state_versions`.
 
