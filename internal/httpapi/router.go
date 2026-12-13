@@ -39,6 +39,11 @@ type StateStore interface {
 	Tombstone(ctx context.Context, groupID, name, lockID string, actor store.Actor) error
 }
 
+// AccessStore authorizes a user to read a group's state history.
+type AccessStore interface {
+	AuthorizeOwner(ctx context.Context, groupID, userID string) error
+}
+
 // LockStore acquires and releases state lock leases. It is declared now and
 // wired for requests in Task 2.4.
 type LockStore interface {
@@ -60,15 +65,17 @@ type Deps struct {
 	Verifier CredentialVerifier
 	States   StateStore
 	Locks    LockStore
+	Access   AccessStore
 	Clock    state.Clock
 	Logger   *slog.Logger
 	Config   *config.Config
 }
 
-// Register binds the state routes to the serve event's router. PocketBase's
-// serve chain calls se.Next() after Register returns.
+// Register binds the state and owner download routes to the serve event's
+// router. PocketBase's serve chain calls se.Next() after Register returns.
 func Register(e *core.ServeEvent, deps Deps) {
 	registerRoutes(e.Router.Group("/state"), deps)
+	registerDownloadRoutes(e.Router.Group("/download"), deps)
 }
 
 // New builds a standalone http.Handler that binds the same state routes.

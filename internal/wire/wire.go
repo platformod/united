@@ -16,6 +16,7 @@ import (
 
 	"github.com/platformod/united/internal/config"
 	"github.com/platformod/united/internal/crypto"
+	"github.com/platformod/united/internal/hooks"
 	"github.com/platformod/united/internal/httpapi"
 	_ "github.com/platformod/united/internal/migrations" // register domain migrations
 	"github.com/platformod/united/internal/state"
@@ -71,10 +72,13 @@ func Register(app core.App, deps Deps) error {
 
 		st := store.New(se.App, deps.Config, deps.Logger, clock)
 
+		hooks.Register(se.App)
+
 		httpapi.Register(se, httpapi.Deps{
 			Verifier: st,
 			States:   st,
 			Locks:    st,
+			Access:   st,
 			Clock:    clock,
 			Logger:   deps.Logger,
 			Config:   deps.Config,
