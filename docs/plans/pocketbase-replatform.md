@@ -10,6 +10,8 @@
 
 **Spec:** [Plan United's PocketBase-only replatform](https://github.com/platformod/united/issues/405) and its 19 closed decision tickets. The plan is the execution artifact. The tickets remain the authority for every decision.
 
+**Integration branch:** All slice work targets `v2`, not `main`. `main` remains the v0.1 production line until every slice and release gate passes; the final integration step is one `v2` → `main` merge. Pull requests target `v2` while the replatform is in progress, and `main`'s required checks stay unchanged until that merge.
+
 ## Global Constraints
 
 - Go 1.27.4, pinned in `mise.toml`. PocketBase is pinned to v0.40.3.
@@ -28,7 +30,7 @@
 - Never log or return a state document, a credential, a password, a bcrypt hash, or a lock ID. Never log or return `Who`, raw lock JSON, or a master key. Never log or return a group data key, a wrapped key, ciphertext, a request body, a SQL parameter, or a state digest.
 - All source files carry the MPL-2.0 header.
 - One active process and one writer. No clustering, leader election, dual-run, dual-write, or compatibility shim.
-- Every slice merges green: `go build ./...`, `go test ./...`, `golangci-lint run ./...`, and `mise run check:ci`.
+- Every slice merges green into `v2`: `go build ./...`, `go test ./...`, `golangci-lint run ./...`, and `mise run check:ci`.
 - A `depguard` rule denies `github.com/pocketbase/pocketbase` from `internal/config`, `internal/telemetry`, `internal/crypto`, and `internal/state`, with one exception: `internal/crypto` may import `github.com/pocketbase/pocketbase/tools/security` (ADR 0002).
 - A successful state write extends its live lease to `max(current expiry, now + effective duration)`. It never shortens a lease and never revives an expired one. Reads, `LOCK` replays, and `UNLOCK` never extend (ADR 0002).
 - `HEAD` and `OPTIONS` on state routes return `405` with `Allow`. The CORS middleware is unbound on the state route group.
@@ -735,7 +737,7 @@ The `--encryptionEnv` default is `UNITED_PB_ENCRYPTION`, so PocketBase encrypts 
 
 Delete the v1 files and run `go mod tidy`. Assert that `go.mod` no longer contains Gin, the AWS SDK, the S3 encryption client, or Redis. Add the `depguard` rule to `.golangci.yml`, including the `tools/security` allow entry. Update `mise.toml` build to `go build -o dist/united ./cmd/united`. Update `.goreleaser.yaml` to `main: ./cmd/united`. Update `Dockerfile` to keep `COPY united /` (goreleaser stages the binary at the build-context root) and add `CMD ["serve"]`. Update `.air.toml` to build `./cmd/united` and run `serve` with a development `UNITED_MASTER_KEY`. Rewrite the `Makefile` `run` target to start air with `UNITED_MASTER_KEY` set and without `AWS_PROFILE`, `BUCKET`, `KEY_ARN`, or `AUTH_URL`. Reduce `docker-compose.yml` to the LocalStack service that the S3 storage tests need. Delete `tests/nginx.conf` with the v1 auth mock. Rewrite `README.md` to a short overview plus pointers to `site/` and `docs/`. Rewrite `AGENTS.md` with the new repository map, commands, and configuration.
 
-Before you delete `.github/workflows/terrafrom-test.yml`, update the `main` branch required status checks to the workflows that replace it (`smoke` and `terraform-v2`). `terraform-test` is currently required and would block every pull request once its workflow is gone. Add `.github/workflows/test.yml` to run `go build ./...` and `go test ./...` on pull requests. Make `smoke.yml` boot the binary, verify `/api/health`, and assert the migration schema. Add `pb_data/`, `site/public/`, and `site/resources/` to `.gitignore`. Disable Renovate automerge for PocketBase, OpenTelemetry, Hugo, and Hextra, so pinned versions move deliberately. Restrict the Docker tag templates in `.goreleaser.yaml` to `{{ .Tag }}` and `{{ .Major }}.{{ .Minor }}` for this release, so `latest` and `v0` keep pointing at the v0.1.7 image.
+Before you delete `.github/workflows/terrafrom-test.yml` on `v2`, add `test` and `smoke` to `v2`'s required status checks (and `terraform-v2` when it lands). Do not change `main`'s required checks: `main` keeps the v1 `terraform-test` workflow and its check until the final `v2` → `main` merge, when the checks are switched. Add `.github/workflows/test.yml` to run `go build ./...` and `go test ./...` on pull requests. Make `smoke.yml` boot the binary, verify `/api/health`, and assert the migration schema. Add `pb_data/`, `site/public/`, and `site/resources/` to `.gitignore`. Disable Renovate automerge for PocketBase, OpenTelemetry, Hugo, and Hextra, so pinned versions move deliberately. Restrict the Docker tag templates in `.goreleaser.yaml` to `{{ .Tag }}` and `{{ .Major }}.{{ .Minor }}` for this release, so `latest` and `v0` keep pointing at the v0.1.7 image.
 
 - [ ] **Step 4: Run the test to verify it passes**
 
@@ -2001,6 +2003,7 @@ This is not a slice. After slice 5 passes, run the release-only gates and publis
 - [ ] Verify the Hugo build, markdownlint, internal links, and external links.
 - [ ] Verify that no plaintext state, credential secret, master key, `_params` secret, or `UNITED_PB_ENCRYPTION` value appears in the database, files, logs, or error bodies.
 - [ ] Verify that `/api` exposes only PocketBase built-ins and no custom route.
+- [ ] Merge `v2` into `main` as the final integration step, switch `main`'s required checks to the v2 workflows, and verify `main` is green.
 - [ ] Write `docs/releases/v0.2.0.md` with the acceptance record.
 - [ ] Tag `v0.2.0`, publish the image and GitHub Release, and deploy the docs site.
 - [ ] Close the map with the plan and release record linked.

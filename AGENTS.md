@@ -26,6 +26,8 @@ Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/
 
 ## Development workflow
 
+Slice work targets the `v2` integration branch. Do not merge replatform work directly to `main`; `main` stays on v0.1 until `v2` merges as the final step after every slice and release gate passes.
+
 Run commands from the repository root.
 
 ```bash
