@@ -48,6 +48,13 @@ type Store struct {
 	cfg    *config.Config
 	logger *slog.Logger
 	clock  state.Clock
+
+	// failNextAudit makes the next audit write fail. Only export_test.go sets
+	// it so rollback tests can inject one failure.
+	failNextAudit bool
+	// testAfterVersionSave runs after a version save and before the publishing
+	// transaction commits. Only export_test.go sets it.
+	testAfterVersionSave func()
 }
 
 // New returns a Store bound to app. A nil logger disables store logging, and a

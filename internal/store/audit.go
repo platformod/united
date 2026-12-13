@@ -3,6 +3,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -20,6 +21,19 @@ type auditEvent struct {
 	SubjectID   string
 	GroupID     string
 	Details     any
+}
+
+// writeAudit appends one audit event through app, which may be a transaction
+// app. It routes through the Store so tests can inject one audit failure and
+// prove that the surrounding transaction rolls back.
+func (s *Store) writeAudit(app core.App, event auditEvent) error {
+	if s.failNextAudit {
+		s.failNextAudit = false
+
+		return errors.New("store: injected audit failure")
+	}
+
+	return writeAudit(app, event)
 }
 
 // writeAudit appends one audit event through app, which may be a transaction

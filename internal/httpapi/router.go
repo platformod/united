@@ -25,11 +25,18 @@ type CredentialVerifier interface {
 	VerifyCredential(ctx context.Context, username, password string) (store.Credential, error)
 }
 
-// StateStore reads encrypted state versions. Ruling R25 grows this interface:
-// Publish arrives with Task 2.3 and Tombstone with Task 2.5.
+// StateStore reads and publishes encrypted state versions. Ruling R25 grows
+// this interface: Tombstone arrives with Task 2.5.
 type StateStore interface {
 	ReadState(ctx context.Context, groupID, name string) ([]byte, store.Version, error)
 	ReadVersion(ctx context.Context, groupID, name, versionID string) ([]byte, store.Version, error)
+	Publish(
+		ctx context.Context,
+		groupID, name string,
+		body []byte,
+		lockID string,
+		actor store.Actor,
+	) (store.Version, error)
 }
 
 // LockStore acquires and releases state lock leases. It is declared now and
@@ -105,6 +112,9 @@ func registerRoutes(group *router.RouterGroup[*core.RequestEvent], deps Deps) {
 	group.Bind(authMiddleware(deps))
 
 	group.GET("/{group}/{name}", readStateHandler(deps))
+	publish := publishStateHandler(deps)
+	group.POST("/{group}/{name}", publish)
+	group.PUT("/{group}/{name}", publish)
 
 	// HEAD and unknown methods need no credential to report the method contract.
 	head := group.HEAD("/{group}/{name}", methodNotAllowed)

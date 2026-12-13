@@ -9,9 +9,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -624,7 +626,6 @@ func TestStateRoutesReturn405WithAllow(t *testing.T) {
 		{method: http.MethodHead},
 		{method: http.MethodOptions, body: true},
 		{method: http.MethodPatch, body: true},
-		{method: http.MethodPost, body: true},
 		{method: http.MethodDelete, body: true},
 	}
 
@@ -702,6 +703,282 @@ func TestStateBodyLimitReplacesFrameworkDefault(t *testing.T) {
 	if aboveRecorder.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("70 MiB request status = %d, want %d", aboveRecorder.Code, http.StatusRequestEntityTooLarge)
 	}
+}
+
+// seedStateLease stores a lock lease on an existing logical state.
+func seedStateLease(t *testing.T, e *env, stateID, lockID string, expiresAt time.Time) {
+	t.Helper()
+
+	record, err := e.app.FindRecordById("logical_states", stateID)
+	if err != nil {
+		t.Fatalf("find state record: %v", err)
+	}
+
+	record.Set("lock_id", lockID)
+	record.Set("lock_acquired_at", e.clock.now)
+	record.Set("lock_expires_at", expiresAt)
+
+	saveRecord(t, e, record)
+}
+
+// TestPostAndPutReturn200 proves both write methods return 200 with an empty
+// body.
+func TestPostAndPutReturn200(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			e := newEnv(t)
+
+			runScenario(t, e, pbtests.ApiScenario{
+				Method:         method,
+				URL:            stateURL(e, httpFixtureName),
+				Headers:        basicAuth(e.username, e.password),
+				Body:           strings.NewReader(`{"serial":1}`),
+				ExpectedStatus: http.StatusOK,
+			})
+		})
+	}
+}
+
+// TestPublishAcceptsPUT proves PUT publishes exactly like POST.
+func TestPublishAcceptsPUT(t *testing.T) {
+	e := newEnv(t)
+
+	seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+
+	plaintext := []byte(`{"serial":2,"marker":"` + httpFixtureToken + `"}`)
+
+	runScenario(t, e, pbtests.ApiScenario{
+		Method:         http.MethodPut,
+		URL:            stateURL(e, httpFixtureName),
+		Headers:        basicAuth(e.username, e.password),
+		Body:           bytes.NewReader(plaintext),
+		ExpectedStatus: http.StatusOK,
+	})
+
+	body, _, err := e.store.ReadState(context.Background(), e.group.ID, httpFixtureName)
+	if err != nil {
+		t.Fatalf("ReadState() error = %v", err)
+	}
+
+	if !bytes.Equal(body, plaintext) {
+		t.Errorf("ReadState() body = %q, want the PUT body %q", body, plaintext)
+	}
+}
+
+// TestPublishRejectsOversize proves the plaintext cap is enforced before a
+// declared length is read and when a chunked body crosses it.
+func TestPublishRejectsOversize(t *testing.T) {
+	t.Run("declared length", func(t *testing.T) {
+		e := newEnv(t)
+		e.deps.Config.MaxStateSize = 16
+
+		body := strings.NewReader(strings.Repeat("x", 17))
+
+		runScenario(t, e, pbtests.ApiScenario{
+			Method:          http.MethodPost,
+			URL:             stateURL(e, httpFixtureName),
+			Headers:         basicAuth(e.username, e.password),
+			Body:            body,
+			ExpectedStatus:  http.StatusRequestEntityTooLarge,
+			ExpectedContent: []string{`"status":413`},
+		})
+
+		if body.Len() != 17 {
+			t.Error("the request body was read before the declared length was rejected")
+		}
+	})
+
+	t.Run("chunked crossing", func(t *testing.T) {
+		e := newEnv(t)
+		e.deps.Config.MaxStateSize = 16
+
+		// io.LimitReader is not one of the types httptest recognizes, so the
+		// request has ContentLength -1 and models a chunked body.
+		body := io.LimitReader(strings.NewReader(strings.Repeat("x", 17)), 17)
+
+		runScenario(t, e, pbtests.ApiScenario{
+			Method:          http.MethodPost,
+			URL:             stateURL(e, httpFixtureName),
+			Headers:         basicAuth(e.username, e.password),
+			Body:            body,
+			ExpectedStatus:  http.StatusRequestEntityTooLarge,
+			ExpectedContent: []string{`"status":413`},
+		})
+	})
+}
+
+// TestPublishRejectsContentLengthMismatch proves a declared length that differs
+// from the received length is a 400.
+func TestPublishRejectsContentLengthMismatch(t *testing.T) {
+	e := newEnv(t)
+
+	handler := httpapi.New(httpapi.Deps{
+		App:      e.app,
+		Verifier: e.store,
+		States:   e.store,
+		Clock:    e.clock,
+		Logger:   e.deps.Logger,
+		Config:   e.deps.Config,
+	})
+
+	body := []byte(`{"serial":1}`)
+
+	for _, declared := range []int64{int64(len(body)) - 1, int64(len(body)) + 1} {
+		request := httptest.NewRequest(http.MethodPost, stateURL(e, httpFixtureName), bytes.NewReader(body))
+		request.ContentLength = declared
+		request.SetBasicAuth(e.username, e.password)
+
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("declared length %d status = %d, want %d", declared, response.Code, http.StatusBadRequest)
+		}
+	}
+
+	assertNoState(t, e)
+}
+
+// TestPublishRejectsBadContentMD5 proves a malformed or mismatched Content-MD5
+// is a 400.
+func TestPublishRejectsBadContentMD5(t *testing.T) {
+	tests := []struct {
+		name string
+		md5  func(body []byte) string
+	}{
+		{
+			name: "malformed",
+			md5: func([]byte) string {
+				return "not-a-valid-base64-digest"
+			},
+		},
+		{
+			name: "mismatched",
+			md5: func([]byte) string {
+				digest := md5.Sum([]byte("different bytes")) //nolint:gosec // Required by the Terraform contract.
+
+				return base64.StdEncoding.EncodeToString(digest[:])
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := newEnv(t)
+
+			body := []byte(`{"serial":1}`)
+			headers := basicAuth(e.username, e.password)
+			headers["Content-MD5"] = test.md5(body)
+
+			runScenario(t, e, pbtests.ApiScenario{
+				Method:          http.MethodPost,
+				URL:             stateURL(e, httpFixtureName),
+				Headers:         headers,
+				Body:            bytes.NewReader(body),
+				ExpectedStatus:  http.StatusBadRequest,
+				ExpectedContent: []string{`"status":400`},
+			})
+
+			assertNoState(t, e)
+		})
+	}
+}
+
+// assertNoState proves the named state was never created.
+func assertNoState(t *testing.T, e *env) {
+	t.Helper()
+
+	_, _, err := e.store.ReadState(context.Background(), e.group.ID, httpFixtureName)
+	if !errors.Is(err, store.ErrStateNotFound) {
+		t.Errorf("ReadState() error = %v, want %v after a rejected write", err, store.ErrStateNotFound)
+	}
+}
+
+// stateWriteRejection is one publication rejection and its HTTP status.
+type stateWriteRejection struct {
+	name   string
+	setup  func(*testing.T, *env) string
+	status int
+}
+
+// TestStateWriteMapsRejections proves every publication rejection maps to the
+// documented HTTP status.
+func TestStateWriteMapsRejections(t *testing.T) {
+	for _, test := range stateWriteRejectionCases() {
+		t.Run(test.name, func(t *testing.T) {
+			e := newEnv(t)
+			url := test.setup(t, e)
+
+			runScenario(t, e, pbtests.ApiScenario{
+				Method:          http.MethodPost,
+				URL:             url,
+				Headers:         basicAuth(e.username, e.password),
+				Body:            strings.NewReader(`{"serial":2}`),
+				ExpectedStatus:  test.status,
+				ExpectedContent: []string{`"status":` + strconv.Itoa(test.status)},
+			})
+		})
+	}
+}
+
+// stateWriteRejectionCases returns each rejection status mapping.
+func stateWriteRejectionCases() []stateWriteRejection {
+	return []stateWriteRejection{
+		{name: "missing lock ID", setup: rejectMissingLock, status: http.StatusConflict},
+		{name: "mismatched lock ID", setup: rejectMismatchedLock, status: http.StatusConflict},
+		{name: "stale lock ID", setup: rejectStaleLock, status: http.StatusConflict},
+		{name: "tombstoned state", setup: rejectTombstonedState, status: http.StatusConflict},
+		{name: "purged state", setup: rejectPurgedState, status: http.StatusGone},
+	}
+}
+
+// rejectMissingLock seeds a live lease and returns the URL without an ID.
+func rejectMissingLock(t *testing.T, e *env) string {
+	t.Helper()
+
+	stateID, _ := seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+	seedStateLease(t, e, stateID, "the-live-lock", time.Now().Add(10*time.Minute))
+
+	return stateURL(e, httpFixtureName)
+}
+
+// rejectMismatchedLock seeds a live lease and returns a different ID.
+func rejectMismatchedLock(t *testing.T, e *env) string {
+	t.Helper()
+
+	stateID, _ := seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+	seedStateLease(t, e, stateID, "the-live-lock", time.Now().Add(10*time.Minute))
+
+	return stateURL(e, httpFixtureName) + "?ID=another-lock"
+}
+
+// rejectStaleLock returns an ID with no live lease.
+func rejectStaleLock(t *testing.T, e *env) string {
+	t.Helper()
+
+	seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+
+	return stateURL(e, httpFixtureName) + "?ID=stale-lock"
+}
+
+// rejectTombstonedState seeds a tombstoned state.
+func rejectTombstonedState(t *testing.T, e *env) string {
+	t.Helper()
+
+	stateID, _ := seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+	setStateStatus(t, e, stateID, "tombstoned")
+
+	return stateURL(e, httpFixtureName)
+}
+
+// rejectPurgedState seeds a purged state.
+func rejectPurgedState(t *testing.T, e *env) string {
+	t.Helper()
+
+	stateID, _ := seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+	setStateStatus(t, e, stateID, "purged")
+
+	return stateURL(e, httpFixtureName)
 }
 
 // TestNewServesStateReads proves New builds the same routes as Register.

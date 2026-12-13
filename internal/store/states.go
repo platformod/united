@@ -28,6 +28,24 @@ var ErrStateNotFound = errors.New("state not found")
 // no bytes and must not fall back to older history.
 var ErrStateIntegrity = errors.New("state integrity check failed")
 
+// ErrLockMismatch means the request did not present the lock ID that owns a
+// live lease, or it presented an ID when no live lease exists.
+var ErrLockMismatch = errors.New("lock id does not authorize this write")
+
+// ErrStateTombstoned means the logical state has been deleted and retains its
+// versions only for retention.
+var ErrStateTombstoned = errors.New("state is tombstoned")
+
+// ErrStatePurged means the logical state has been permanently removed.
+var ErrStatePurged = errors.New("state is purged")
+
+// ErrStateTooLarge means the plaintext body exceeds the configured state size.
+var ErrStateTooLarge = errors.New("state exceeds the maximum size")
+
+// ErrGroupUnavailable means the group is no longer active and cannot accept
+// writes even if the request authenticated before the change.
+var ErrGroupUnavailable = errors.New("group is unavailable")
+
 // Version is the metadata of one stored state version.
 type Version struct {
 	ID             string
@@ -45,7 +63,7 @@ type Version struct {
 // The group and name come from the route and are untrusted, so both are bound
 // through dbx.Params and never interpolated into the filter.
 func (s *Store) ReadState(ctx context.Context, groupID, name string) ([]byte, Version, error) {
-	stateRecord, err := s.findState(groupID, name)
+	stateRecord, err := findState(s.app, groupID, name)
 	if err != nil {
 		return nil, Version{}, err
 	}
@@ -73,7 +91,7 @@ func (s *Store) ReadState(ctx context.Context, groupID, name string) ([]byte, Ve
 // named state. It does not require the state to be active, so owners can still
 // download tombstoned history.
 func (s *Store) ReadVersion(ctx context.Context, groupID, name, versionID string) ([]byte, Version, error) {
-	stateRecord, err := s.findState(groupID, name)
+	stateRecord, err := findState(s.app, groupID, name)
 	if err != nil {
 		return nil, Version{}, err
 	}
@@ -81,9 +99,10 @@ func (s *Store) ReadVersion(ctx context.Context, groupID, name, versionID string
 	return s.readVersion(stateRecord, versionID)
 }
 
-// findState loads the logical state that matches the group and name.
-func (s *Store) findState(groupID, name string) (*core.Record, error) {
-	record, err := s.app.FindFirstRecordByFilter(
+// findState loads the logical state that matches the group and name. app may be
+// a transaction app; callers must pass the scope they are allowed to read.
+func findState(app core.App, groupID, name string) (*core.Record, error) {
+	record, err := app.FindFirstRecordByFilter(
 		"logical_states",
 		"group = {:group} && name = {:name}",
 		dbx.Params{"group": groupID, "name": name},

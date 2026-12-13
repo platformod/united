@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"errors"
+	"net/http"
 
 	"github.com/pocketbase/pocketbase/apis"
 
@@ -16,6 +17,16 @@ func mapStateError(err error) error {
 	switch {
 	case errors.Is(err, store.ErrStateNotFound):
 		return apis.NewNotFoundError("", nil)
+	case errors.Is(err, store.ErrLockMismatch):
+		return apis.NewApiError(http.StatusConflict, "", nil)
+	case errors.Is(err, store.ErrStateTombstoned):
+		return apis.NewApiError(http.StatusConflict, "", nil)
+	case errors.Is(err, store.ErrStatePurged):
+		return apis.NewApiError(http.StatusGone, "", nil)
+	case errors.Is(err, store.ErrStateTooLarge):
+		return apis.NewApiError(http.StatusRequestEntityTooLarge, "", nil)
+	case errors.Is(err, store.ErrGroupUnavailable):
+		return apis.NewForbiddenError("", nil)
 	case errors.Is(err, store.ErrStateIntegrity):
 		return apis.NewInternalServerError("", err)
 	default:
