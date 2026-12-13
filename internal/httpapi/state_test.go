@@ -626,7 +626,6 @@ func TestStateRoutesReturn405WithAllow(t *testing.T) {
 		{method: http.MethodHead},
 		{method: http.MethodOptions, body: true},
 		{method: http.MethodPatch, body: true},
-		{method: http.MethodDelete, body: true},
 	}
 
 	for _, test := range tests {
@@ -1032,6 +1031,298 @@ func rejectPurgedState(t *testing.T, e *env) string {
 	setStateStatus(t, e, stateID, "purged")
 
 	return stateURL(e, httpFixtureName)
+}
+
+// deleteURL returns the state URL with an optional lock ID query parameter.
+func deleteURL(e *env, name, lockID string) string {
+	url := stateURL(e, name)
+	if lockID != "" {
+		url += "?ID=" + lockID
+	}
+
+	return url
+}
+
+// logicalStateRecord loads the fixture group's logical state by name.
+func logicalStateRecord(t *testing.T, e *env, name string) *core.Record {
+	t.Helper()
+
+	record, err := e.app.FindFirstRecordByFilter(
+		"logical_states",
+		"group = {:group} && name = {:name}",
+		dbx.Params{"group": e.group.ID, "name": name},
+	)
+	if err != nil {
+		t.Fatalf("find logical state %q: %v", name, err)
+	}
+
+	return record
+}
+
+// TestDeleteReturns200 proves DELETE tombstones the state and writes no
+// response body.
+func TestDeleteReturns200(t *testing.T) {
+	e := newEnv(t)
+
+	seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+
+	res := runScenario(t, e, pbtests.ApiScenario{
+		Method:         http.MethodDelete,
+		URL:            deleteURL(e, httpFixtureName, ""),
+		Headers:        basicAuth(e.username, e.password),
+		ExpectedStatus: http.StatusOK,
+	})
+
+	if body := readBody(t, res); len(body) != 0 {
+		t.Errorf("DELETE response body = %q, want zero bytes", body)
+	}
+
+	record := logicalStateRecord(t, e, httpFixtureName)
+
+	if got := record.GetString("status"); got != "tombstoned" {
+		t.Errorf("state status = %q, want %q", got, "tombstoned")
+	}
+
+	// The registered routes use the production clock, so assert the timestamp
+	// exists rather than pinning it to the test clock.
+	if got := record.GetDateTime("tombstoned_at"); got.IsZero() {
+		t.Error("tombstoned_at is empty")
+	}
+}
+
+// deleteOutcome is one delete response expectation. setup seeds the state and
+// returns the lock ID to present.
+type deleteOutcome struct {
+	name       string
+	setup      func(*testing.T, *env) string
+	wantStatus int
+}
+
+// deleteOutcomeCases returns each documented DELETE outcome.
+func deleteOutcomeCases() []deleteOutcome {
+	return []deleteOutcome{
+		{
+			name: "never created is a no-op",
+			setup: func(*testing.T, *env) string {
+				return ""
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "missing lock ID is a conflict",
+			setup:      seedLiveLeaseWithPayload(""),
+			wantStatus: http.StatusConflict,
+		},
+		{
+			name:       "mismatched lock ID is a conflict",
+			setup:      seedLiveLeaseWithPayload("another-lock"),
+			wantStatus: http.StatusConflict,
+		},
+		{
+			name: "matching lock ID succeeds",
+			setup: func(t *testing.T, e *env) string {
+				t.Helper()
+				stateID, _ := seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+				seedStateLease(t, e, stateID, "the-live-lock", time.Now().Add(10*time.Minute))
+
+				return "the-live-lock"
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "stale lock ID without a lease succeeds",
+			setup: func(t *testing.T, e *env) string {
+				t.Helper()
+				seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+
+				return "stale-lock"
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "tombstoned state is a no-op",
+			setup:      seedStateWithStatus("tombstoned"),
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "purged state is a no-op",
+			setup:      seedStateWithStatus("purged"),
+			wantStatus: http.StatusOK,
+		},
+	}
+}
+
+// seedLiveLeaseWithPayload seeds a live lease with a stored payload and returns
+// the lock ID to present.
+func seedLiveLeaseWithPayload(lockID string) func(*testing.T, *env) string {
+	return func(t *testing.T, e *env) string {
+		t.Helper()
+
+		stateID, _ := seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+		seedLockWithPayload(
+			t,
+			e,
+			stateID,
+			"the-live-lock",
+			`{"ID":"the-live-lock","Info":"`+lockPayloadMarker+`"}`,
+			time.Now().Add(10*time.Minute),
+		)
+
+		return lockID
+	}
+}
+
+// seedStateWithStatus seeds a state and forces one lifecycle status.
+func seedStateWithStatus(status string) func(*testing.T, *env) string {
+	return func(t *testing.T, e *env) string {
+		t.Helper()
+
+		stateID, _ := seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+		setStateStatus(t, e, stateID, status)
+
+		return ""
+	}
+}
+
+// TestDeleteMapsOutcomes proves each delete outcome maps to its documented
+// HTTP status and that a 409 never leaks the stored lock payload.
+func TestDeleteMapsOutcomes(t *testing.T) {
+	for _, test := range deleteOutcomeCases() {
+		t.Run(test.name, func(t *testing.T) {
+			e := newEnv(t)
+			lockID := test.setup(t, e)
+
+			if test.wantStatus == http.StatusOK {
+				// A successful DELETE always writes an empty body.
+				res := runScenario(t, e, pbtests.ApiScenario{
+					Method:         http.MethodDelete,
+					URL:            deleteURL(e, httpFixtureName, lockID),
+					Headers:        basicAuth(e.username, e.password),
+					ExpectedStatus: http.StatusOK,
+				})
+
+				if body := readBody(t, res); len(body) != 0 {
+					t.Errorf("DELETE response body = %q, want zero bytes", body)
+				}
+
+				return
+			}
+
+			res := runScenario(t, e, pbtests.ApiScenario{
+				Method:          http.MethodDelete,
+				URL:             deleteURL(e, httpFixtureName, lockID),
+				Headers:         basicAuth(e.username, e.password),
+				ExpectedStatus:  test.wantStatus,
+				ExpectedContent: []string{`"status":` + strconv.Itoa(test.wantStatus)},
+			})
+
+			if body := readBody(t, res); strings.Contains(string(body), lockPayloadMarker) {
+				t.Error("DELETE conflict response contains the stored lock payload")
+			}
+		})
+	}
+}
+
+// TestDeleteRequiresAuth proves DELETE requires the route-bound credential.
+func TestDeleteRequiresAuth(t *testing.T) {
+	e := newEnv(t)
+	seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+
+	runScenario(t, e, pbtests.ApiScenario{
+		Method:          http.MethodDelete,
+		URL:             deleteURL(e, httpFixtureName, ""),
+		ExpectedStatus:  http.StatusUnauthorized,
+		ExpectedContent: []string{`"status":401`},
+		ExpectedEvents:  map[string]int{"*": 0},
+	})
+}
+
+// TestDeleteNeverCreatedLeavesNoRows proves DELETE on a never-created path
+// writes no logical state row and no audit event.
+func TestDeleteNeverCreatedLeavesNoRows(t *testing.T) {
+	e := newEnv(t)
+
+	// Creating the fixture group writes its own audit event; the delete must
+	// add none.
+	before, err := e.app.FindAllRecords("audit_events")
+	if err != nil {
+		t.Fatalf("find audit events: %v", err)
+	}
+
+	runScenario(t, e, pbtests.ApiScenario{
+		Method:         http.MethodDelete,
+		URL:            deleteURL(e, httpFixtureName, ""),
+		Headers:        basicAuth(e.username, e.password),
+		ExpectedStatus: http.StatusOK,
+	})
+
+	states, err := e.app.FindAllRecords("logical_states")
+	if err != nil {
+		t.Fatalf("find logical states: %v", err)
+	}
+
+	if len(states) != 0 {
+		t.Errorf("logical state count = %d, want 0", len(states))
+	}
+
+	events, err := e.app.FindAllRecords("audit_events")
+	if err != nil {
+		t.Fatalf("find audit events: %v", err)
+	}
+
+	if len(events) != len(before) {
+		t.Errorf("audit event count = %d, want the unchanged %d", len(events), len(before))
+	}
+}
+
+// TestDeleteWritesAuditEvent proves the HTTP delete path records one
+// state_tombstoned event for the credential actor.
+func TestDeleteWritesAuditEvent(t *testing.T) {
+	e := newEnv(t)
+
+	stateID, _ := seedState(t, e, httpFixtureName, []byte(`{"serial":1}`))
+
+	runScenario(t, e, pbtests.ApiScenario{
+		Method:         http.MethodDelete,
+		URL:            deleteURL(e, httpFixtureName, ""),
+		Headers:        basicAuth(e.username, e.password),
+		ExpectedStatus: http.StatusOK,
+	})
+
+	events, err := e.app.FindAllRecords("audit_events")
+	if err != nil {
+		t.Fatalf("find audit events: %v", err)
+	}
+
+	var tombstones []*core.Record
+
+	for _, event := range events {
+		if event.GetString("event_type") == "state_tombstoned" {
+			tombstones = append(tombstones, event)
+		}
+	}
+
+	if len(tombstones) != 1 {
+		t.Fatalf("state_tombstoned event count = %d, want 1", len(tombstones))
+	}
+
+	event := tombstones[0]
+
+	if got := event.GetString("actor_type"); got != "terraform_credential" {
+		t.Errorf("audit actor_type = %q, want %q", got, "terraform_credential")
+	}
+
+	if got := event.GetString("subject_type"); got != "logical_state" {
+		t.Errorf("audit subject_type = %q, want %q", got, "logical_state")
+	}
+
+	if got := event.GetString("subject_id"); got != stateID {
+		t.Errorf("audit subject_id = %q, want %q", got, stateID)
+	}
+
+	if got := event.GetString("group_id"); got != e.group.ID {
+		t.Errorf("audit group_id = %q, want %q", got, e.group.ID)
+	}
 }
 
 // TestNewServesStateReads proves New builds the same routes as Register.

@@ -13,6 +13,7 @@ import (
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 
+	"github.com/platformod/united/internal/state"
 	"github.com/platformod/united/internal/store"
 )
 
@@ -75,6 +76,39 @@ func publishStateHandler(deps Deps) func(*core.RequestEvent) error {
 			},
 		)
 		if err != nil {
+			return mapStateError(err)
+		}
+
+		e.Response.WriteHeader(http.StatusOK)
+
+		return nil
+	}
+}
+
+// deleteStateHandler tombstones the named state. A live lease requires the
+// exact ?ID= presented by the caller; a stale ID without a live lease succeeds.
+// Deleting an absent, tombstoned, or purged state is a 200 no-op.
+func deleteStateHandler(deps Deps) func(*core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		credential, ok := credentialFromEvent(e)
+		if !ok {
+			return apis.NewUnauthorizedError("", nil)
+		}
+
+		name, err := state.NormalizeName(e.Request.PathValue("name"))
+		if err != nil {
+			return apis.NewBadRequestError("", nil)
+		}
+
+		lockID, _ := e.Get(lockIDContextKey).(string)
+
+		if err := deps.States.Tombstone(
+			e.Request.Context(),
+			credential.GroupID,
+			name,
+			lockID,
+			terraformActor(e, credential),
+		); err != nil {
 			return mapStateError(err)
 		}
 

@@ -50,6 +50,10 @@ var ErrEmptyStateDoc = errors.New("state document is empty")
 // writes even if the request authenticated before the change.
 var ErrGroupUnavailable = errors.New("group is unavailable")
 
+// auditStateTombstoned records a DELETE that moved a logical state to
+// tombstoned.
+const auditStateTombstoned = "state_tombstoned"
+
 // Version is the metadata of one stored state version.
 type Version struct {
 	ID             string
@@ -101,6 +105,107 @@ func (s *Store) ReadVersion(ctx context.Context, groupID, name, versionID string
 	}
 
 	return s.readVersion(stateRecord, versionID)
+}
+
+// Tombstone marks the named logical state deleted while keeping its versions for
+// retention. Deleting an absent, already tombstoned, or purged state is a
+// successful no-op that writes nothing.
+//
+// A live lease requires its exact ID. A stale ID is accepted when no lease is
+// live, because there is nothing left to authorize. The group status, state
+// status, and lock authority are rechecked inside one transaction, and the
+// audit event is part of it, so a failed audit write rolls the whole transition
+// back.
+func (s *Store) Tombstone(ctx context.Context, groupID, name, lockID string, actor Actor) error {
+	normalized, err := state.NormalizeName(name)
+	if err != nil {
+		return fmt.Errorf("store: tombstone state: %w", err)
+	}
+
+	err = s.app.RunInTransaction(func(txApp core.App) error {
+		return s.tombstone(txApp, groupID, normalized, lockID, actor)
+	})
+	if err != nil {
+		return err
+	}
+
+	if s.logger != nil {
+		s.logger.DebugContext(ctx, "state tombstoned", "group_id", groupID, "actor_id", actor.ID)
+	}
+
+	return nil
+}
+
+// tombstone performs the delete decision inside one transaction.
+func (s *Store) tombstone(app core.App, groupID, name, lockID string, actor Actor) error {
+	if _, err := activeGroupForWrite(app, groupID); err != nil {
+		return err
+	}
+
+	stateRecord, err := findState(app, groupID, name)
+	if err != nil {
+		if errors.Is(err, ErrStateNotFound) {
+			return nil
+		}
+
+		return err
+	}
+
+	switch state.Status(stateRecord.GetString("status")) {
+	case state.StatusTombstoned, state.StatusPurged:
+		// A repeat delete must not move tombstoned_at or write another event.
+		return nil
+	case state.StatusEmpty, state.StatusActive:
+	default:
+		return fmt.Errorf("%w: state has an unknown status", ErrStateIntegrity)
+	}
+
+	now := s.clock.Now()
+
+	if err := checkTombstoneLock(stateRecord, lockID, now); err != nil {
+		return err
+	}
+
+	if err := supersedeCurrentVersion(app, stateRecord, now); err != nil {
+		return err
+	}
+
+	stateRecord.Set("status", string(state.StatusTombstoned))
+	stateRecord.Set("tombstoned_at", now)
+	stateRecord.Set("lock_id", "")
+	stateRecord.Set("lock_payload", "")
+	stateRecord.Set("lock_acquired_at", "")
+	stateRecord.Set("lock_expires_at", "")
+
+	if err := app.Save(stateRecord); err != nil {
+		return fmt.Errorf("store: save tombstoned state: %w", err)
+	}
+
+	return s.writeAudit(app, auditEvent{
+		Type:        auditStateTombstoned,
+		Actor:       actor,
+		SubjectType: "logical_state",
+		SubjectID:   stateRecord.Id,
+		GroupID:     groupID,
+		Details: map[string]any{
+			"state_name": name,
+		},
+	})
+}
+
+// checkTombstoneLock enforces the delete lock contract. A live lease requires
+// its exact ID; without a live lease any ID, including a stale one, succeeds.
+func checkTombstoneLock(stateRecord *core.Record, lockID string, now time.Time) error {
+	expires := stateRecord.GetDateTime("lock_expires_at")
+	if expires.IsZero() || !now.Before(expires.Time()) {
+		return nil
+	}
+
+	if lockID == "" || lockID != stateRecord.GetString("lock_id") {
+		return ErrLockMismatch
+	}
+
+	return nil
 }
 
 // findState loads the logical state that matches the group and name. app may be

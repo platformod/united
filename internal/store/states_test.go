@@ -10,11 +10,13 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
 
 	"github.com/platformod/united/internal/crypto"
+	"github.com/platformod/united/internal/state"
 	"github.com/platformod/united/internal/store"
 )
 
@@ -438,4 +440,480 @@ func openFilesystem(t *testing.T, f *fixture) *filesystem.System {
 	}
 
 	return fsys
+}
+
+// tombstoneFixtureState deletes the fixture state with one lock ID.
+func tombstoneFixtureState(t *testing.T, f *fixture, lockID string) error {
+	t.Helper()
+
+	return f.store.Tombstone(
+		context.Background(),
+		f.group.ID,
+		fixtureStateName,
+		lockID,
+		publishActor(f),
+	)
+}
+
+// seedLeasePayload stores a lock payload on a state that already holds a lease.
+func seedLeasePayload(t *testing.T, f *fixture, stateID, payload string) {
+	t.Helper()
+
+	record := mustRecord(t, f, "logical_states", stateID)
+	record.Set("lock_payload", payload)
+	saveRecord(t, f, record)
+}
+
+// auditEventCount returns the number of audit events of any type.
+func auditEventCount(t *testing.T, f *fixture) int {
+	t.Helper()
+
+	records, err := f.app.FindAllRecords("audit_events")
+	if err != nil {
+		t.Fatalf("find audit events: %v", err)
+	}
+
+	return len(records)
+}
+
+// assertLockFieldsEmpty proves a delete cleared every lease field.
+func assertLockFieldsEmpty(t *testing.T, record *core.Record) {
+	t.Helper()
+
+	if got := record.GetString("lock_id"); got != "" {
+		t.Errorf("lock_id = %q, want empty", got)
+	}
+
+	if got := record.GetString("lock_payload"); got != "" {
+		t.Errorf("lock_payload = %q, want empty", got)
+	}
+
+	if got := record.GetDateTime("lock_acquired_at"); !got.IsZero() {
+		t.Errorf("lock_acquired_at = %v, want empty", got.Time())
+	}
+
+	if got := record.GetDateTime("lock_expires_at"); !got.IsZero() {
+		t.Errorf("lock_expires_at = %v, want empty", got.Time())
+	}
+}
+
+// TestDeleteTombstonesState proves a delete moves an active state to
+// tombstoned, marks the current version non-current, and keeps the current
+// version pointer as the restoration target.
+func TestDeleteTombstonesState(t *testing.T) {
+	f := newFixture(t)
+
+	stateID, versionID := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+
+	if err := tombstoneFixtureState(t, f, ""); err != nil {
+		t.Fatalf("Tombstone() error = %v", err)
+	}
+
+	record := mustRecord(t, f, "logical_states", stateID)
+
+	if got := record.GetString("status"); got != "tombstoned" {
+		t.Errorf("state status = %q, want %q", got, "tombstoned")
+	}
+
+	if got := record.GetDateTime("tombstoned_at").Time(); !got.Equal(fixtureNow) {
+		t.Errorf("tombstoned_at = %v, want %v", got, fixtureNow)
+	}
+
+	if got := record.GetString("current_version"); got != versionID {
+		t.Errorf("state current_version = %q, want the retained %q", got, versionID)
+	}
+
+	version := mustRecord(t, f, "state_versions", versionID)
+	if got := version.GetDateTime("non_current_at").Time(); !got.Equal(fixtureNow) {
+		t.Errorf("version non_current_at = %v, want %v", got, fixtureNow)
+	}
+
+	if count := stateVersionCount(t, f, stateID); count != 1 {
+		t.Errorf("state version count = %d, want 1", count)
+	}
+}
+
+// TestDeleteClearsMatchingLease proves a delete authorized by the live lock ID
+// clears all four lock fields.
+func TestDeleteClearsMatchingLease(t *testing.T) {
+	f := newFixture(t)
+
+	stateID, _ := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+	seedLiveLease(t, f, stateID, "the-live-lock", fixtureNow, fixtureNow.Add(10*time.Minute))
+	seedLeasePayload(t, f, stateID, `{"ID":"the-live-lock","Operation":"OperationTypeApply"}`)
+
+	if err := tombstoneFixtureState(t, f, "the-live-lock"); err != nil {
+		t.Fatalf("Tombstone() error = %v", err)
+	}
+
+	record := mustRecord(t, f, "logical_states", stateID)
+
+	if got := record.GetString("status"); got != "tombstoned" {
+		t.Errorf("state status = %q, want %q", got, "tombstoned")
+	}
+
+	assertLockFieldsEmpty(t, record)
+}
+
+// TestDeleteRequiresLockIDWhenLive proves a live lease demands the exact ID and
+// that a rejected delete changes nothing.
+func TestDeleteRequiresLockIDWhenLive(t *testing.T) {
+	tests := []struct {
+		name   string
+		lockID string
+	}{
+		{name: "missing", lockID: ""},
+		{name: "mismatched", lockID: "a-different-lock"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+
+			stateID, versionID := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+			seedLiveLease(t, f, stateID, "the-live-lock", fixtureNow, fixtureNow.Add(10*time.Minute))
+
+			err := tombstoneFixtureState(t, f, test.lockID)
+			if !errors.Is(err, store.ErrLockMismatch) {
+				t.Fatalf("Tombstone() error = %v, want %v", err, store.ErrLockMismatch)
+			}
+
+			record := mustRecord(t, f, "logical_states", stateID)
+
+			if got := record.GetString("status"); got != "active" {
+				t.Errorf("state status = %q, want the unchanged %q", got, "active")
+			}
+
+			if got := record.GetString("lock_id"); got != "the-live-lock" {
+				t.Errorf("lock_id = %q, want the unchanged %q", got, "the-live-lock")
+			}
+
+			if got := record.GetDateTime("tombstoned_at"); !got.IsZero() {
+				t.Errorf("tombstoned_at = %v, want empty", got.Time())
+			}
+
+			version := mustRecord(t, f, "state_versions", versionID)
+			if got := version.GetDateTime("non_current_at"); !got.IsZero() {
+				t.Errorf("version non_current_at = %v, want empty", got.Time())
+			}
+
+			assertEventCount(t, f, "state_tombstoned", 0)
+		})
+	}
+}
+
+// TestDeleteWithoutLiveLeaseIsIdempotent proves a state with no lease can be
+// deleted repeatedly with a successful outcome.
+func TestDeleteWithoutLiveLeaseIsIdempotent(t *testing.T) {
+	f := newFixture(t)
+
+	stateID, _ := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+
+	for attempt := range 2 {
+		if err := tombstoneFixtureState(t, f, ""); err != nil {
+			t.Fatalf("Tombstone() attempt %d error = %v", attempt+1, err)
+		}
+	}
+
+	if got := mustRecord(t, f, "logical_states", stateID).GetString("status"); got != "tombstoned" {
+		t.Errorf("state status = %q, want %q", got, "tombstoned")
+	}
+}
+
+// TestDeleteStaleIDWithoutLeaseSucceeds proves an ID presented without a live
+// lease does not block a delete. A stale ID is not an authorization claim when
+// there is nothing to authorize.
+func TestDeleteStaleIDWithoutLeaseSucceeds(t *testing.T) {
+	tests := []struct {
+		name  string
+		lease func(t *testing.T, f *fixture, stateID string)
+	}{
+		{name: "no lease", lease: func(*testing.T, *fixture, string) {}},
+		{name: "expired lease", lease: func(t *testing.T, f *fixture, stateID string) {
+			t.Helper()
+			seedLiveLease(
+				t,
+				f,
+				stateID,
+				"the-old-lock",
+				fixtureNow.Add(-10*time.Minute),
+				fixtureNow.Add(-time.Minute),
+			)
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+
+			stateID, _ := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+			test.lease(t, f, stateID)
+
+			if err := tombstoneFixtureState(t, f, "stale-lock"); err != nil {
+				t.Fatalf("Tombstone() error = %v", err)
+			}
+
+			record := mustRecord(t, f, "logical_states", stateID)
+
+			if got := record.GetString("status"); got != "tombstoned" {
+				t.Errorf("state status = %q, want %q", got, "tombstoned")
+			}
+
+			assertLockFieldsEmpty(t, record)
+		})
+	}
+}
+
+// TestDeleteNeverCreatedIsNoOp proves DELETE on a never-created path is a
+// successful no-op that writes no state row and no audit event.
+func TestDeleteNeverCreatedIsNoOp(t *testing.T) {
+	f := newFixture(t)
+
+	// Creating the fixture group writes its own audit event; the delete must
+	// add none.
+	auditBefore := auditEventCount(t, f)
+
+	err := f.store.Tombstone(context.Background(), f.group.ID, "never-created", "", publishActor(f))
+	if err != nil {
+		t.Fatalf("Tombstone() error = %v", err)
+	}
+
+	states, err := f.app.FindAllRecords("logical_states")
+	if err != nil {
+		t.Fatalf("find logical states: %v", err)
+	}
+
+	if len(states) != 0 {
+		t.Errorf("logical state count = %d, want 0", len(states))
+	}
+
+	if count := auditEventCount(t, f); count != auditBefore {
+		t.Errorf("audit event count = %d, want the unchanged %d", count, auditBefore)
+	}
+}
+
+// TestDeleteRepeatIsNoOp proves a repeat DELETE leaves the tombstone timestamps,
+// the version's non_current_at, the current pointer, and the audit count
+// unchanged.
+func TestDeleteRepeatIsNoOp(t *testing.T) {
+	f := newFixture(t)
+
+	stateID, versionID := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+
+	if err := tombstoneFixtureState(t, f, ""); err != nil {
+		t.Fatalf("first Tombstone() error = %v", err)
+	}
+
+	first := mustRecord(t, f, "logical_states", stateID)
+	firstTombstonedAt := first.GetDateTime("tombstoned_at").Time()
+	firstNonCurrentAt := mustRecord(t, f, "state_versions", versionID).GetDateTime("non_current_at").Time()
+
+	if err := tombstoneFixtureState(t, f, ""); err != nil {
+		t.Fatalf("repeat Tombstone() error = %v", err)
+	}
+
+	second := mustRecord(t, f, "logical_states", stateID)
+
+	if got := second.GetDateTime("tombstoned_at").Time(); !got.Equal(firstTombstonedAt) {
+		t.Errorf("tombstoned_at = %v, want the unchanged %v", got, firstTombstonedAt)
+	}
+
+	if got := second.GetString("current_version"); got != versionID {
+		t.Errorf("state current_version = %q, want the unchanged %q", got, versionID)
+	}
+
+	secondNonCurrentAt := mustRecord(t, f, "state_versions", versionID).GetDateTime("non_current_at").Time()
+	if !secondNonCurrentAt.Equal(firstNonCurrentAt) {
+		t.Errorf("version non_current_at = %v, want the unchanged %v", secondNonCurrentAt, firstNonCurrentAt)
+	}
+
+	assertEventCount(t, f, "state_tombstoned", 1)
+}
+
+// TestDeletePurgedReturns200 proves R4: deleting an already purged state is a
+// successful no-op.
+func TestDeletePurgedReturns200(t *testing.T) {
+	f := newFixture(t)
+
+	stateID, _ := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+	setStateStatus(t, f, stateID, "purged")
+
+	if err := tombstoneFixtureState(t, f, ""); err != nil {
+		t.Fatalf("Tombstone() error = %v", err)
+	}
+
+	record := mustRecord(t, f, "logical_states", stateID)
+
+	if got := record.GetString("status"); got != "purged" {
+		t.Errorf("state status = %q, want the unchanged %q", got, "purged")
+	}
+
+	if got := record.GetDateTime("tombstoned_at"); !got.IsZero() {
+		t.Errorf("tombstoned_at = %v, want empty", got.Time())
+	}
+
+	assertEventCount(t, f, "state_tombstoned", 0)
+}
+
+// TestDeleteWritesAuditEvent proves a delete writes exactly one
+// state_tombstoned event with the actor, the state as subject, and the
+// normalized state name.
+func TestDeleteWritesAuditEvent(t *testing.T) {
+	f := newFixture(t)
+
+	stateID, _ := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+
+	// The route may present an uppercase name; the audit payload records the
+	// normalized name that was stored.
+	if err := f.store.Tombstone(
+		context.Background(),
+		f.group.ID,
+		strings.ToUpper(fixtureStateName),
+		"",
+		publishActor(f),
+	); err != nil {
+		t.Fatalf("Tombstone() error = %v", err)
+	}
+
+	events := assertEventCount(t, f, "state_tombstoned", 1)
+	assertTombstoneAuditEvent(t, f, events[0], stateID)
+
+	// The tombstoned event must be the only lifecycle event for the delete.
+	assertEventCount(t, f, "state_version_published", 0)
+}
+
+// assertTombstoneAuditEvent checks the event fields and payload a delete writes.
+func assertTombstoneAuditEvent(t *testing.T, f *fixture, event *core.Record, stateID string) {
+	t.Helper()
+
+	if got := event.GetString("actor_type"); got != "terraform_credential" {
+		t.Errorf("audit actor_type = %q, want %q", got, "terraform_credential")
+	}
+
+	if got := event.GetString("actor_id"); got != f.credentialID {
+		t.Errorf("audit actor_id = %q, want %q", got, f.credentialID)
+	}
+
+	if got := event.GetString("request_id"); got != fixtureRequestID {
+		t.Errorf("audit request_id = %q, want %q", got, fixtureRequestID)
+	}
+
+	if got := event.GetString("subject_type"); got != "logical_state" {
+		t.Errorf("audit subject_type = %q, want %q", got, "logical_state")
+	}
+
+	if got := event.GetString("subject_id"); got != stateID {
+		t.Errorf("audit subject_id = %q, want %q", got, stateID)
+	}
+
+	if got := event.GetString("group_id"); got != f.group.ID {
+		t.Errorf("audit group_id = %q, want %q", got, f.group.ID)
+	}
+
+	details := auditDetails(t, event)
+
+	if got, ok := details["state_name"].(string); !ok || got != fixtureStateName {
+		t.Errorf("audit details state_name = %v, want %q", details["state_name"], fixtureStateName)
+	}
+
+	if detailsJSON := event.GetString("details"); strings.Contains(detailsJSON, "lock") {
+		t.Errorf("audit details contain lock material: %s", detailsJSON)
+	}
+}
+
+// TestDeleteEmptyCreatesTombstone proves LOCK's empty logical state becomes an
+// empty tombstone with its audit event instead of a no-op.
+func TestDeleteEmptyCreatesTombstone(t *testing.T) {
+	f := newFixture(t)
+
+	outcome, lease := acquireFixtureLock(t, f, fixtureStateName, lockRequest("the-live-lock"))
+	if outcome != state.LockAcquired || lease == nil {
+		t.Fatalf("AcquireLock() outcome = %q, lease = %v, want an acquired lease", outcome, lease)
+	}
+
+	stateID := logicalState(t, f, fixtureStateName).Id
+
+	if got := mustRecord(t, f, "logical_states", stateID).GetString("status"); got != "empty" {
+		t.Fatalf("state status after LOCK = %q, want %q", got, "empty")
+	}
+
+	if err := tombstoneFixtureState(t, f, "the-live-lock"); err != nil {
+		t.Fatalf("Tombstone() error = %v", err)
+	}
+
+	record := mustRecord(t, f, "logical_states", stateID)
+
+	if got := record.GetString("status"); got != "tombstoned" {
+		t.Errorf("state status = %q, want %q", got, "tombstoned")
+	}
+
+	if got := record.GetDateTime("tombstoned_at").Time(); !got.Equal(fixtureNow) {
+		t.Errorf("tombstoned_at = %v, want %v", got, fixtureNow)
+	}
+
+	if got := record.GetString("current_version"); got != "" {
+		t.Errorf("state current_version = %q, want empty", got)
+	}
+
+	assertLockFieldsEmpty(t, record)
+	assertEventCount(t, f, "state_tombstoned", 1)
+}
+
+// TestDeleteRejectsUnavailableGroup proves a non-active group is refused before
+// any tombstone is written.
+func TestDeleteRejectsUnavailableGroup(t *testing.T) {
+	f := newFixture(t)
+
+	stateID, _ := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+
+	group := mustRecord(t, f, "groups", f.group.ID)
+	group.Set("status", "suspended")
+	saveRecord(t, f, group)
+
+	err := tombstoneFixtureState(t, f, "")
+	if !errors.Is(err, store.ErrGroupUnavailable) {
+		t.Fatalf("Tombstone() error = %v, want %v", err, store.ErrGroupUnavailable)
+	}
+
+	if got := mustRecord(t, f, "logical_states", stateID).GetString("status"); got != "active" {
+		t.Errorf("state status = %q, want the unchanged %q", got, "active")
+	}
+
+	assertEventCount(t, f, "state_tombstoned", 0)
+}
+
+// TestDeleteRollsBackOnAuditFailure proves a failed audit write rolls back the
+// tombstone, the cleared lease, and the version's non_current_at together.
+func TestDeleteRollsBackOnAuditFailure(t *testing.T) {
+	f := newFixture(t)
+
+	stateID, versionID := seedState(t, f, fixtureStateName, []byte(`{"serial":1}`), "active")
+	seedLiveLease(t, f, stateID, "the-live-lock", fixtureNow, fixtureNow.Add(10*time.Minute))
+
+	f.store.TestFailNextAudit()
+
+	err := tombstoneFixtureState(t, f, "the-live-lock")
+	if err == nil {
+		t.Fatal("Tombstone() error = nil, want the injected audit failure")
+	}
+
+	record := mustRecord(t, f, "logical_states", stateID)
+
+	if got := record.GetString("status"); got != "active" {
+		t.Errorf("state status = %q, want the rolled-back %q", got, "active")
+	}
+
+	if got := record.GetDateTime("tombstoned_at"); !got.IsZero() {
+		t.Errorf("tombstoned_at = %v, want the rolled-back empty value", got.Time())
+	}
+
+	if got := record.GetString("lock_id"); got != "the-live-lock" {
+		t.Errorf("lock_id = %q, want the rolled-back %q", got, "the-live-lock")
+	}
+
+	if got := mustRecord(t, f, "state_versions", versionID).GetDateTime("non_current_at"); !got.IsZero() {
+		t.Errorf("version non_current_at = %v, want the rolled-back empty value", got.Time())
+	}
+
+	assertEventCount(t, f, "state_tombstoned", 0)
 }

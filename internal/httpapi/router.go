@@ -25,8 +25,7 @@ type CredentialVerifier interface {
 	VerifyCredential(ctx context.Context, username, password string) (store.Credential, error)
 }
 
-// StateStore reads and publishes encrypted state versions. Ruling R25 grows
-// this interface: Tombstone arrives with Task 2.5.
+// StateStore reads, publishes, and tombstones encrypted state versions.
 type StateStore interface {
 	ReadState(ctx context.Context, groupID, name string) ([]byte, store.Version, error)
 	ReadVersion(ctx context.Context, groupID, name, versionID string) ([]byte, store.Version, error)
@@ -37,6 +36,7 @@ type StateStore interface {
 		lockID string,
 		actor store.Actor,
 	) (store.Version, error)
+	Tombstone(ctx context.Context, groupID, name, lockID string, actor store.Actor) error
 }
 
 // LockStore acquires and releases state lock leases. It is declared now and
@@ -115,6 +115,7 @@ func registerRoutes(group *router.RouterGroup[*core.RequestEvent], deps Deps) {
 	publish := publishStateHandler(deps)
 	group.POST("/{group}/{name}", publish)
 	group.PUT("/{group}/{name}", publish)
+	group.DELETE("/{group}/{name}", deleteStateHandler(deps))
 	group.Route(lockMethod, "/{group}/{name}", lockHandler(deps))
 	group.Route(unlockMethod, "/{group}/{name}", unlockHandler(deps))
 
@@ -126,8 +127,8 @@ func registerRoutes(group *router.RouterGroup[*core.RequestEvent], deps Deps) {
 	fallback.Unbind(authMiddlewareID)
 }
 
-// allowedStateMethods is the Terraform HTTP backend method contract. Later
-// slices add the handlers for the methods that are not registered yet.
+// allowedStateMethods is the Terraform HTTP backend method contract. Every
+// method in the list is served; HEAD and OPTIONS are not.
 const allowedStateMethods = "GET, POST, PUT, DELETE, LOCK, UNLOCK"
 
 // methodNotAllowed reports a method that the state route does not serve.
