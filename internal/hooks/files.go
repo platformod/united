@@ -22,6 +22,7 @@ func Register(app core.App, st *store.Store) {
 	registerRecordHooks(app)
 	registerEnrichHooks(app)
 	registerGroupHooks(app, st)
+	registerGroupLifecycleHooks(app, st)
 	registerMembershipHooks(app, st)
 	registerCredentialHooks(app, st)
 

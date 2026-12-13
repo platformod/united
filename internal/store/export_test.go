@@ -2,6 +2,13 @@
 
 package store
 
+import "time"
+
+// RetirementEligibleAt exposes the retirement cutoff helper to package tests.
+func RetirementEligibleAt(requestedAt time.Time, retentionDays int, now time.Time) bool {
+	return retirementEligible(&requestedAt, retentionDays, now)
+}
+
 // TestFailNextAudit makes the next audit write fail. It is available only to
 // package tests and exists so rollback tests can inject one audit failure.
 func (s *Store) TestFailNextAudit() {

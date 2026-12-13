@@ -84,6 +84,15 @@ func assertGroupsSchema(t *testing.T, app core.App) {
 	retirement := fieldOf[*core.DateField](t, groups, "retirement_requested_at")
 	assertFalse(t, "groups.retirement_requested_at required", retirement.Required)
 
+	retirementFrom := fieldOf[*core.SelectField](t, groups, "retirement_from_status")
+	assertFalse(t, "groups.retirement_from_status required", retirementFrom.Required)
+	assertEqual(
+		t,
+		"groups.retirement_from_status values",
+		retirementFrom.Values,
+		[]string{"active", "suspended"},
+	)
+
 	confirm := fieldOf[*core.BoolField](t, groups, "confirm_destructive")
 	assertFalse(t, "groups.confirm_destructive hidden", confirm.Hidden)
 	assertFalse(t, "groups.confirm_destructive system", confirm.System)

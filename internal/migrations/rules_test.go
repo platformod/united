@@ -558,12 +558,14 @@ var governedRequestHandlerIDs = struct {
 	deleteInvitation string
 	updateMembership string
 	deleteMembership string
+	updateGroup      string
 }{
 	createInvitation: "unitedCreateInvitationRequest",
 	acceptInvitation: "unitedAcceptInvitationRequest",
 	deleteInvitation: "unitedDeleteInvitationRequest",
 	updateMembership: "unitedUpdateMembershipRequest",
 	deleteMembership: "unitedDeleteMembershipRequest",
+	updateGroup:      "unitedUpdateGroupRequest",
 }
 
 func (fx *rulesFixture) runOne(t *testing.T, name string, tc ruleCase, method, path string) {
@@ -602,6 +604,7 @@ func (fx *rulesFixture) runOne(t *testing.T, name string, tc ruleCase, method, p
 				app.OnRecordUpdateRequest().Unbind(
 					governedRequestHandlerIDs.acceptInvitation,
 					governedRequestHandlerIDs.updateMembership,
+					governedRequestHandlerIDs.updateGroup,
 				)
 				app.OnRecordDeleteRequest().Unbind(
 					governedRequestHandlerIDs.deleteInvitation,

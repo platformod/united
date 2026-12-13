@@ -166,6 +166,7 @@ func newGroupsCollection() *core.Collection {
 		&core.TextField{Name: "lock_lease_duration"},
 		&core.TextField{Name: "wrapped_key", Required: true, Hidden: true},
 		&core.DateField{Name: "retirement_requested_at"},
+		&core.SelectField{Name: "retirement_from_status", Values: []string{"active", "suspended"}},
 		&core.BoolField{Name: "confirm_destructive"},
 	)
 	addAutodates(c)
