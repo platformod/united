@@ -765,6 +765,59 @@ func TestPublishAcceptsPUT(t *testing.T) {
 	}
 }
 
+// TestPublishRejectsEmptyBody proves R24: POST and PUT reject an empty body as
+// a 400 and create no state.
+func TestPublishRejectsEmptyBody(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			e := newEnv(t)
+
+			runScenario(t, e, pbtests.ApiScenario{
+				Method:          method,
+				URL:             stateURL(e, httpFixtureName),
+				Headers:         basicAuth(e.username, e.password),
+				ExpectedStatus:  http.StatusBadRequest,
+				ExpectedContent: []string{`"status":400`},
+			})
+
+			assertNoState(t, e)
+		})
+	}
+}
+
+// TestPublishWritesEmptySuccessBody proves a successful POST or PUT writes zero
+// response bytes.
+func TestPublishWritesEmptySuccessBody(t *testing.T) {
+	e := newEnv(t)
+
+	handler := httpapi.New(httpapi.Deps{
+		App:      e.app,
+		Verifier: e.store,
+		States:   e.store,
+		Clock:    e.clock,
+		Logger:   e.deps.Logger,
+		Config:   e.deps.Config,
+	})
+
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		name := "write-" + strings.ToLower(method)
+
+		request := httptest.NewRequest(method, stateURL(e, name), strings.NewReader(`{"serial":1}`))
+		request.SetBasicAuth(e.username, e.password)
+
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want %d", method, response.Code, http.StatusOK)
+		}
+
+		if response.Body.Len() != 0 {
+			t.Errorf("%s response body = %q, want zero bytes", method, response.Body.String())
+		}
+	}
+}
+
 // TestPublishRejectsOversize proves the plaintext cap is enforced before a
 // declared length is read and when a chunked body crosses it.
 func TestPublishRejectsOversize(t *testing.T) {

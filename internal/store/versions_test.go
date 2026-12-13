@@ -320,8 +320,8 @@ func readFixtureState(f *fixture) fixtureRead {
 }
 
 // readWhilePaused starts a read while the publication transaction is paused and
-// returns it, or reports that it did not complete before the timeout.
-func readWhilePaused(t *testing.T, f *fixture) (fixtureRead, bool) {
+// requires it to complete before the timeout.
+func readWhilePaused(t *testing.T, f *fixture) fixtureRead {
 	t.Helper()
 
 	read := make(chan fixtureRead, 1)
@@ -332,17 +332,17 @@ func readWhilePaused(t *testing.T, f *fixture) (fixtureRead, bool) {
 
 	select {
 	case result := <-read:
-		return result, result.err == nil
+		return result
 	case <-time.After(5 * time.Second):
-		t.Log("concurrent ReadState did not return while Publish was paused; using the pre/post-commit proof")
+		t.Fatal("concurrent ReadState did not return while Publish was paused")
 
-		return fixtureRead{}, false
+		return fixtureRead{}
 	}
 }
 
 // runPausedPublication pauses a publication after its version save, reads the
 // state concurrently, then releases the publication and returns both results.
-func runPausedPublication(t *testing.T, f *fixture, body []byte) (fixtureRead, bool, publishResult) {
+func runPausedPublication(t *testing.T, f *fixture, body []byte) (fixtureRead, publishResult) {
 	t.Helper()
 
 	reached := make(chan struct{})
@@ -378,11 +378,11 @@ func runPausedPublication(t *testing.T, f *fixture, body []byte) (fixtureRead, b
 		t.Fatal("Publish() never reached the after-save seam")
 	}
 
-	concurrent, concurrentOK := readWhilePaused(t, f)
+	concurrent := readWhilePaused(t, f)
 
 	close(release)
 
-	return concurrent, concurrentOK, <-published
+	return concurrent, <-published
 }
 
 // requireRead fails the test unless a captured read matches the expected body
@@ -416,17 +416,12 @@ func TestPublishIsLinearizable(t *testing.T) {
 
 	newBody := []byte(`{"serial":2,"marker":"new"}`)
 
-	concurrent, concurrentOK, result := runPausedPublication(t, f, newBody)
+	concurrent, result := runPausedPublication(t, f, newBody)
 	if result.err != nil {
 		t.Fatalf("Publish() error = %v", result.err)
 	}
 
-	if concurrentOK {
-		requireRead(t, concurrent, oldBody, oldVersionID, "concurrent")
-	} else if concurrent.err != nil {
-		t.Logf("concurrent ReadState() error = %v; using the pre/post-commit proof", concurrent.err)
-	}
-
+	requireRead(t, concurrent, oldBody, oldVersionID, "concurrent")
 	requireRead(t, readFixtureState(f), newBody, result.version.ID, "post-publish")
 }
 
@@ -575,6 +570,29 @@ func TestPublishRejectsPurgedState(t *testing.T) {
 	if count := stateVersionCount(t, f, stateID); count != 1 {
 		t.Errorf("state version count = %d, want 1", count)
 	}
+}
+
+// TestPublishRejectsEmptyStateDoc proves R24: an empty body is rejected before
+// any logical state, version row, audit event, or file is created.
+func TestPublishRejectsEmptyStateDoc(t *testing.T) {
+	f := newFixture(t)
+
+	_, err := f.store.Publish(
+		context.Background(),
+		f.group.ID,
+		fixtureStateName,
+		nil,
+		"",
+		publishActor(f),
+	)
+	if !errors.Is(err, store.ErrEmptyStateDoc) {
+		t.Fatalf("Publish() error = %v, want %v", err, store.ErrEmptyStateDoc)
+	}
+
+	assertNoPublicationRows(t, f)
+	assertEventCount(t, f, "logical_state_created", 0)
+	assertEventCount(t, f, "state_version_published", 0)
+	assertNoStateFiles(t, f)
 }
 
 // TestPublishExtendsLease proves a successful write extends a live lease to
@@ -860,6 +878,31 @@ func assertNoVersionReference(t *testing.T, f *fixture, fileKey string) {
 		if record.BaseFilesPath()+"/"+record.GetString("file") == fileKey {
 			t.Fatal("an orphan file is still referenced by a state_versions row")
 		}
+	}
+}
+
+// assertNoStateFiles proves no object exists under the state_versions prefix.
+func assertNoStateFiles(t *testing.T, f *fixture) {
+	t.Helper()
+
+	collection, err := f.app.FindCollectionByNameOrId("state_versions")
+	if err != nil {
+		t.Fatalf("find state_versions collection: %v", err)
+	}
+
+	fsys, err := f.app.NewFilesystem()
+	if err != nil {
+		t.Fatalf("open app filesystem: %v", err)
+	}
+	defer fsys.Close()
+
+	files, err := fsys.List(collection.BaseFilesPath())
+	if err != nil {
+		t.Fatalf("list state version files: %v", err)
+	}
+
+	if len(files) != 0 {
+		t.Errorf("state version file count = %d, want 0", len(files))
 	}
 }
 

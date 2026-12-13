@@ -42,6 +42,10 @@ var ErrStatePurged = errors.New("state is purged")
 // ErrStateTooLarge means the plaintext body exceeds the configured state size.
 var ErrStateTooLarge = errors.New("state exceeds the maximum size")
 
+// ErrEmptyStateDoc means the publication body is empty. R24 makes a zero-byte
+// state document unsupported, so the writer rejects it instead of storing it.
+var ErrEmptyStateDoc = errors.New("state document is empty")
+
 // ErrGroupUnavailable means the group is no longer active and cannot accept
 // writes even if the request authenticated before the change.
 var ErrGroupUnavailable = errors.New("group is unavailable")

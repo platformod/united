@@ -113,6 +113,10 @@ func readStateBody(e *core.RequestEvent, maxSize int64) ([]byte, error) {
 		return nil, apis.NewApiError(http.StatusRequestEntityTooLarge, "", nil)
 	}
 
+	if len(body) == 0 {
+		return nil, apis.NewBadRequestError("", nil)
+	}
+
 	if e.Request.ContentLength >= 0 && e.Request.ContentLength != int64(len(body)) {
 		return nil, apis.NewBadRequestError("", nil)
 	}

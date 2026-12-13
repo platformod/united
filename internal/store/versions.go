@@ -44,6 +44,10 @@ func (s *Store) Publish(
 	lockID string,
 	actor Actor,
 ) (Version, error) {
+	if len(body) == 0 {
+		return Version{}, ErrEmptyStateDoc
+	}
+
 	if int64(len(body)) > s.cfg.MaxStateSize {
 		return Version{}, ErrStateTooLarge
 	}

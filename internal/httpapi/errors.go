@@ -25,6 +25,8 @@ func mapStateError(err error) error {
 		return apis.NewApiError(http.StatusGone, "", nil)
 	case errors.Is(err, store.ErrStateTooLarge):
 		return apis.NewApiError(http.StatusRequestEntityTooLarge, "", nil)
+	case errors.Is(err, store.ErrEmptyStateDoc):
+		return apis.NewBadRequestError("", nil)
 	case errors.Is(err, store.ErrGroupUnavailable):
 		return apis.NewForbiddenError("", nil)
 	case errors.Is(err, store.ErrStateIntegrity):
