@@ -72,7 +72,7 @@ func Register(app core.App, deps Deps) error {
 
 		st := store.New(se.App, deps.Config, deps.Logger, clock)
 
-		hooks.Register(se.App)
+		hooks.Register(se.App, st)
 
 		httpapi.Register(se, httpapi.Deps{
 			Verifier: st,

@@ -27,10 +27,16 @@ const (
 	credentialUsernameBytes = 16
 	// credentialUsernamePrefix marks a generated Terraform username.
 	credentialUsernamePrefix = "tf-"
+	// groupNameMax matches the groups.name schema maximum in characters.
+	groupNameMax = 100
 )
 
 // ErrGroupNameTaken means a group already uses the normalized name.
 var ErrGroupNameTaken = errors.New("group name already taken")
+
+// ErrInvalidGroupName means a group name is empty, malformed, or longer than
+// the schema allows. The API hook maps it to 400.
+var ErrInvalidGroupName = errors.New("invalid group name")
 
 // Group is a United group as returned by CreateGroup.
 type Group struct {
@@ -47,9 +53,9 @@ type Group struct {
 // event in one transaction. It returns the credential's one-time plaintext
 // password; the password is never stored or logged in clear.
 func (s *Store) CreateGroup(ctx context.Context, actor Actor, name string) (Group, string, error) {
-	normalized, err := state.NormalizeName(name)
+	normalized, err := normalizeGroupName(name)
 	if err != nil {
-		return Group{}, "", fmt.Errorf("store: create group: %w", err)
+		return Group{}, "", err
 	}
 
 	var (
@@ -73,8 +79,13 @@ func (s *Store) CreateGroup(ctx context.Context, actor Actor, name string) (Grou
 			return err
 		}
 
-		if err := createOwnerMembership(txApp, group.ID, actor.ID); err != nil {
-			return err
+		// A superuser is not a users record, so it cannot hold an owner
+		// membership. Superusers already bypass group rules and manage the
+		// group directly.
+		if actor.Type == "user" {
+			if err := createOwnerMembership(txApp, group.ID, actor.ID); err != nil {
+				return err
+			}
 		}
 
 		username, secret, err = createGroupCredential(txApp, group.ID, s.clock.Now())
@@ -103,6 +114,26 @@ func (s *Store) CreateGroup(ctx context.Context, actor Actor, name string) (Grou
 	}
 
 	return group, secret, nil
+}
+
+// normalizeGroupName validates and normalizes a group name. It rejects a
+// malformed name with state.ErrInvalidName and an overlong name with
+// ErrInvalidGroupName; both wrap ErrInvalidGroupName so the API can map a
+// single sentinel to 400.
+func normalizeGroupName(name string) (string, error) {
+	normalized, err := state.NormalizeName(name)
+	if err != nil {
+		return "", fmt.Errorf("store: create group: %w", errors.Join(ErrInvalidGroupName, err))
+	}
+
+	// The groups.name field caps names at groupNameMax characters. Reject an
+	// overlong name before opening the transaction so the API returns 400
+	// instead of a schema failure.
+	if len(normalized) > groupNameMax {
+		return "", fmt.Errorf("store: create group: %w", ErrInvalidGroupName)
+	}
+
+	return normalized, nil
 }
 
 // newWrappedGroupKey generates a group data key and wraps it with the master

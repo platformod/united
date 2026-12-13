@@ -8,6 +8,8 @@ import (
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/hook"
+
+	"github.com/platformod/united/internal/store"
 )
 
 // denyDirectFileDownloadID names the terminal file download guard so a later
@@ -16,9 +18,10 @@ const denyDirectFileDownloadID = "unitedDenyDirectFileDownload"
 
 // Register binds United's hook handlers to app. The serve command calls it
 // inside OnServe before the chain continues.
-func Register(app core.App) {
+func Register(app core.App, st *store.Store) {
 	registerRecordHooks(app)
 	registerEnrichHooks(app)
+	registerGroupHooks(app, st)
 
 	app.OnFileDownloadRequest().Bind(&hook.Handler[*core.FileDownloadRequestEvent]{
 		Id: denyDirectFileDownloadID,
