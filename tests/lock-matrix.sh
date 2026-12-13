@@ -136,6 +136,10 @@ pass "non-matching UNLOCK returns 409 without the lock payload"
 unlock "$MATRIX_LOCK_ID" "$TMP_DIR/unlock-match.json"
 pass "matching UNLOCK returns 200"
 
+# 5b. UNLOCK on an absent lease is a successful no-op (LockNotFound recovery).
+unlock "$MATRIX_LOCK_ID" "$TMP_DIR/unlock-absent.json"
+pass "UNLOCK with no live lease returns 200"
+
 # 6. Both migration operations are accepted.
 for operation in "migration source state" "migration destination state"; do
 	id="matrix-$(printf '%s' "$operation" | tr ' ' '-')"

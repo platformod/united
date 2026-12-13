@@ -57,5 +57,20 @@ jobs:
         with:
           tofu_version: ${{ matrix.version }}
           tofu_wrapper: false
+      - name: Verify ${{ matrix.binary }} ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+
+          installed="$(${{ matrix.binary }} version)"
+          printf '%s\n' "$installed"
+
+          case "$installed" in
+            *"${{ matrix.version }}"*) ;;
+            *)
+              printf 'expected %s %s, got the version above\n' \
+                "${{ matrix.binary }}" "${{ matrix.version }}" >&2
+              exit 1
+              ;;
+          esac
       - name: Run the harness with ${{ matrix.binary }}
         run: make -C tests TF=${{ matrix.binary }}

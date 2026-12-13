@@ -115,7 +115,6 @@ curl -fsS "$BASE_URL/api/health" >/dev/null || fail "server did not become healt
 
 say "seed the group ($TF)"
 seed_output="$(DEV=true "$BIN" dev-seed)"
-printf '%s\n' "$seed_output"
 
 MATRIX_GROUP_ID="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_GROUP_ID=//p')"
 TF_HTTP_USERNAME="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_USERNAME=//p')"
@@ -124,6 +123,9 @@ TF_HTTP_PASSWORD="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_PASSWORD=//
 [ -n "$MATRIX_GROUP_ID" ] || fail "dev-seed did not print UNITED_GROUP_ID"
 [ -n "$TF_HTTP_USERNAME" ] || fail "dev-seed did not print UNITED_USERNAME"
 [ -n "$TF_HTTP_PASSWORD" ] || fail "dev-seed did not print UNITED_PASSWORD"
+
+# Never echo the one-time credential into logs or CI output.
+printf 'seeded group %s\n' "$MATRIX_GROUP_ID"
 
 export MATRIX_GROUP_ID TF_HTTP_USERNAME TF_HTTP_PASSWORD
 
