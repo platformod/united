@@ -2,7 +2,7 @@
 
 United is a multitenant [Terraform HTTP backend](https://developer.hashicorp.com/terraform/language/backend/http) for teams that run [Atlantis](https://www.runatlantis.io/). One embedded [PocketBase](https://pocketbase.io/) process owns group authentication, encrypted and versioned Terraform state, lock leases, audit, cleanup, and telemetry.
 
-United is being replatformed from a Gin/S3/Redis service to the embedded PocketBase process. Slice 1 boots PocketBase, applies the domain migrations, and serves `/api` only. The Terraform `/state` routes and the S3 storage adapter land in Slice 2. Until then, this branch is not a drop-in replacement for v0.1.x.
+United is being replatformed from a Gin/S3/Redis service to the embedded PocketBase process. On the `v2` integration branch, Slice 1 boots PocketBase and applies the domain migrations, and Slice 2 serves the Terraform `/state/{group}/{name}` contract and the owner `/download` route. `main` stays on v0.1 until `v2` merges as the final release step; until then, `v2` is not a drop-in replacement for v0.1.x.
 
 ## Build and run
 
@@ -70,7 +70,7 @@ mise run lint           # golangci-lint run ./...
 mise run check:ci       # repository pre-commit checks without golangci-lint
 ```
 
-The Terraform end-to-end harness is rewritten in Slice 2. `make -C tests` currently exits with a message that the harness is not available.
+The Terraform end-to-end harness builds a disposable server and runs the client lifecycle, the local-to-HTTP backend migration, and the lock, method, and size matrix. `make -C tests` uses Terraform 1.17 by default; set `TF=tofu` for OpenTofu. Generated state, credentials, and logs stay in git-ignored `tests/.work/`.
 
 ## Copyright
 

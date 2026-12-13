@@ -74,6 +74,7 @@ func run() error {
 
 	app.RootCmd.AddCommand(serve)
 	app.RootCmd.AddCommand(pbcmd.NewSuperuserCommand(app))
+	app.RootCmd.AddCommand(newDevSeedCommand(app))
 	migratecmd.MustRegister(app, app.RootCmd, migratecmd.Config{Automigrate: false})
 
 	return app.Execute()

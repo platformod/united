@@ -3,6 +3,10 @@
 *.tfstate
 *.tfstate.backup
 
+# Terraform harness work directory: generated backend config, state archives,
+# credentials, logs, and provider caches
+tests/.work/
+
 # air tmpdir
 tmp
 

@@ -2,26 +2,30 @@
 
 ## Project
 
-United is a multitenant Terraform HTTP backend designed to run alongside Atlantis. One embedded PocketBase process owns group authentication, encrypted and versioned Terraform state, lock leases, audit, cleanup, and telemetry. The process is replatforming from a Gin/S3/Redis service; until the replatform finishes, `/api` is live and the Terraform `/state` routes are not.
+United is a multitenant Terraform HTTP backend designed to run alongside Atlantis. One embedded PocketBase process owns group authentication, encrypted and versioned Terraform state, lock leases, audit, cleanup, and telemetry. The process is replatforming from a Gin/S3/Redis service. On `v2`, `/api` and the Terraform `/state` data plane are live; `main` stays on v0.1 until the final `v2` merge.
 
-Treat state paths, authentication, encryption, key identity, and locking as security- and data-sensitive behavior. Preserve Terraform's HTTP backend contract when the state endpoints return in Slice 2.
+Treat state paths, authentication, encryption, key identity, and locking as security- and data-sensitive behavior. Preserve Terraform's HTTP backend contract on `/state/{group}/{name}` and the owner `/download` route.
 
 Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/pocketbase-replatform.md), the architecture decisions in [`docs/adr/`](docs/adr/), and [`CONTEXT.md`](CONTEXT.md).
 
 ## Repository map
 
-- `cmd/united/main.go` — process entry point. Builds PocketBase with `DefaultDataDir` and `DefaultEncryptionEnv`, adds `serve`, `superuser`, and `migrate`, and loads serve configuration and telemetry inside the serve command's `PreRunE`.
-- `internal/wire/` — composition root. `wire.Register` binds the startup key gate to `OnServe` and telemetry shutdown to `OnTerminate`; it imports `internal/migrations` for its side effect.
+- `cmd/united/main.go` — process entry point. Builds PocketBase with `DefaultDataDir` and `DefaultEncryptionEnv`, adds `serve`, `superuser`, `migrate`, and the hidden `dev-seed` command, and loads serve configuration and telemetry inside the serve command's `PreRunE`. `dev-seed` requires `DEV=true`, applies migrations, runs the startup key gate, and prints a seeded group and Terraform credential for local harnesses.
+- `internal/wire/` — composition root. `wire.Register` binds the startup key gate to `OnServe` and telemetry shutdown to `OnTerminate`; it imports `internal/migrations` for its side effect. `wire.KeyGate` is exported for offline tooling such as `dev-seed`.
 - `internal/config/` — environment-backed runtime configuration and mode checks (`ModeServe`, `ModeCommand`).
 - `internal/telemetry/` — optional OpenTelemetry setup, the stdout JSON logger, event envelopes, and attribute redaction.
 - `internal/crypto/` — master key parsing, the key sentinel, group data keys, and state envelope helpers.
 - `internal/state/` — state names, lifecycle, retention, and lock lease rules.
+- `internal/store/` — PocketBase adapter for credentials, groups, encrypted state versions, tombstones, lock leases, audit events, and owner access checks.
+- `internal/httpapi/` — Terraform `/state` contract handlers, Basic Auth, the owner `/download` route, error mapping, and the exact `423` lock payload.
+- `internal/hooks/` — record validators, request guards, enrichment, and the terminal direct-file-download denial.
 - `internal/migrations/` — hand-written PocketBase domain schema and migration tests.
-- `tests/` — Terraform end-to-end harness. It is rewritten in Slice 2; `tests/Makefile` fails with a clear message until then.
+- `tests/integration/` — migrated PocketBase test-app harness used by the store and HTTP suites.
+- `tests/` — Terraform end-to-end harness. `make -C tests` builds the binary, starts a disposable server, runs the client lifecycle and local-to-HTTP backend migration tests, and drives the lock, method, and size matrix plus force-unlock. Generated state, credentials, and logs stay in git-ignored `tests/.work/`.
 - `site/` — Hugo + Hextra user documentation with `go.mod` for the theme module. Build output lives in `site/public/` and `site/resources/`.
 - `docs/` — internal working documents: `plans/`, `adr/`, `research/`, `releases/`, and `agents/`.
-- `.github/workflows/` — pull-request lint (`golangci`, `pre-commit`), tests (`test`), smoke boot (`smoke`), PR title checks, and tag releases (`goreleaser`).
-- `mise.toml`, `Makefile`, `Dockerfile`, `.goreleaser.yaml`, `.air.toml`, `docker-compose.yml` — build and local-development entry points. `docker-compose.yml` keeps LocalStack for the Slice 2 storage tests.
+- `.github/workflows/` — pull-request lint (`golangci`, `pre-commit`), tests (`test`), smoke boot (`smoke`), the Terraform harness (`terraform-v2`) and client matrix (`terraform-matrix`), PR title checks, and tag releases (`goreleaser`).
+- `mise.toml`, `Makefile`, `Dockerfile`, `.goreleaser.yaml`, `.air.toml`, `docker-compose.yml` — build and local-development entry points. `docker-compose.yml` keeps LocalStack for future storage tests.
 - `dist/`, `tmp/`, `pb_data/`, `site/public/`, `site/resources/` — generated/local content; do not treat them as source.
 
 ## Development workflow
@@ -46,6 +50,9 @@ make down
 
 # Run the Go test suite
 make test
+
+# Run the Terraform end-to-end harness (Terraform 1.17 by default; TF=tofu switches)
+make -C tests
 ```
 
 `make run` uses Air, which rebuilds `./cmd/united`, runs `united serve`, and inherits a freshly generated `UNITED_MASTER_KEY` and `UNITED_PB_ENCRYPTION`. It does not require AWS, Terraform, or LocalStack. Remove `pb_data/` when you change either secret, because the startup key gate refuses a database whose stored sentinel does not match.
@@ -60,7 +67,7 @@ Use the narrowest relevant check first, then the broader check when practical:
 - Build or release changes: run `mise run build`.
 - Documentation-only changes: run `mise run docs:check` (Markdown lint over `README.md`, `AGENTS.md`, `CONTEXT.md`, `docs/`, and `site/content/`; strict Hugo build; offline link check of the built site and those internal Markdown files), and avoid running infrastructure-dependent tests unnecessarily.
 
-The Terraform integration harness does not run until Slice 2 rewrites it. It will need Docker, Terraform, and LocalStack; never run it against production credentials or resources.
+`make -C tests` runs the Terraform harness against a disposable local PocketBase data directory and needs only Terraform or OpenTofu. It does not need Docker, AWS, or LocalStack; never run it against production credentials or resources.
 
 ## Configuration and security
 

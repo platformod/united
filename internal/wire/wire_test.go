@@ -109,11 +109,13 @@ func TestBootServesAPIHealth(t *testing.T) {
 	runScenario(t, app, http.MethodGet, "/api/health", http.StatusOK, `"code":200`)
 }
 
-func TestBootReturns404ForStateBeforeSlice2(t *testing.T) {
+func TestBootRegistersStateRoutes(t *testing.T) {
 	cfg := serveConfig(t, 1, 0x11)
 	app := newRegisteredApp(t, cfg)
 
-	runScenario(t, app, http.MethodGet, "/state/group/name", http.StatusNotFound, `"status":404`)
+	// The state routes exist now and require Basic Auth. An unauthenticated
+	// request proves the route group is registered and precedes the handler.
+	runScenario(t, app, http.MethodGet, "/state/group/name", http.StatusUnauthorized, `"status":401`)
 }
 
 func TestBootRunsMigrations(t *testing.T) {

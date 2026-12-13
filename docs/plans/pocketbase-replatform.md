@@ -1115,7 +1115,7 @@ Test names: `TestVersionFieldsImmutable`, `TestLogicalStateCombinationValid`, `T
 Assertions:
 - A direct `app.Save` that changes a version's file, byte count, SHA-256, or logical-state relation is rejected.
 - Committed combinations follow #415. `empty` has no versions and no pointer. `active` has a current version with no `non_current_at`. `tombstoned` may keep the former current version with `non_current_at`. `purged` has no pointer or versions.
-- `OnRecordEnrich` hides `wrapped_key`, `password`, `lock_payload`, and file fields. It adds `lock_id`, `lock_acquired_at`, `lock_expires_at`, and the current/non-current status.
+- `OnRecordEnrich` hides `wrapped_key`, `password`, `lock_payload`, `lock_id`, and file fields. It adds `lock_acquired_at`, `lock_expires_at`, and the current/non-current status, but never the lock ID.
 - A generic REST view of `state_versions` never exposes the file name or file URL.
 - `OnRecordEnrich` strips `groups.confirm_destructive` and `terraform_credentials.rotate_credential` after the default enrichment, for every principal including superusers. Both fields are `false` after every governed save.
 - A logical-state save that sets some but not all lock fields is rejected.
@@ -1174,7 +1174,7 @@ Expected: FAIL until the setup command and route are wired.
 
 Add `united dev-seed` as a hidden cobra subcommand in `cmd/united/devseed.go`, guarded by `DEV=true`. It calls `Store.CreateGroup`, prints the group record ID and the Basic Auth values, and refuses to run without `DEV=true`.
 
-Add `.github/workflows/terraform-v2.yml`. It starts the binary and runs the harness, the migration test, and the lock matrix on Terraform 1.17. Add `.github/workflows/terraform-matrix.yml` with a matrix of Terraform 1.16 and 1.17 plus OpenTofu 1.12 and 1.13. Trigger it after the unit-test workflow succeeds, and add `opentofu` to `mise.toml`. The matrix covers:
+Add `.github/workflows/terraform-v2.yml`. It starts the binary and runs the harness, the migration test, and the lock matrix on Terraform 1.17. Add `.github/workflows/terraform-matrix.yml` with a matrix of Terraform 1.16 and 1.17 plus OpenTofu 1.12 and 1.13. Trigger both on pull requests to `v2` in parallel with the unit-test workflow; a `workflow_run` trigger would lose the pull-request context, and the harness does not depend on the unit tests. Add `opentofu` to `mise.toml`. The matrix covers:
 
 - The full harness and the migration test.
 - The lock-payload matrix, including the two `migration ... state` operations and an empty-body `UNLOCK`.
