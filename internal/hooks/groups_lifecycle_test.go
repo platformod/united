@@ -175,7 +175,7 @@ func TestGroupLifecycleHookRetirement(t *testing.T) {
 			Body:               strings.NewReader(`{"status":"pending_retirement","confirm_destructive":true}`),
 			ExpectedStatus:     http.StatusOK,
 			ExpectedContent:    []string{`"status":"pending_retirement"`},
-			NotExpectedContent: []string{"confirm_destructive"},
+			NotExpectedContent: []string{"confirm_destructive", "retirement_from_status"},
 		})
 
 		group := groupRecord(t, f, f.group.ID)
@@ -279,12 +279,13 @@ func TestGroupLifecycleHookRetirement(t *testing.T) {
 		suspendThroughStore(t, f)
 
 		runScenario(t, f, pbtests.ApiScenario{
-			Method:          http.MethodPatch,
-			URL:             groupRecordURL + "/" + f.group.ID,
-			Headers:         authHeaders(f),
-			Body:            strings.NewReader(`{"status":"pending_retirement","confirm_destructive":true}`),
-			ExpectedStatus:  http.StatusOK,
-			ExpectedContent: []string{`"status":"pending_retirement"`},
+			Method:             http.MethodPatch,
+			URL:                groupRecordURL + "/" + f.group.ID,
+			Headers:            authHeaders(f),
+			Body:               strings.NewReader(`{"status":"pending_retirement","confirm_destructive":true}`),
+			ExpectedStatus:     http.StatusOK,
+			ExpectedContent:    []string{`"status":"pending_retirement"`},
+			NotExpectedContent: []string{"retirement_from_status"},
 		})
 
 		if got := groupRecord(t, f, f.group.ID).GetString("retirement_from_status"); got != "suspended" {
@@ -296,21 +297,67 @@ func TestGroupLifecycleHookRetirement(t *testing.T) {
 // TestGroupLifecycleHookRetentionAndLease proves the API accepts only one
 // intent, validates both ranges, and rejects protected fields.
 //
-//nolint:funlen // The case table and its audit proof belong together.
+//nolint:cyclop,funlen // The case table and its audit proof belong together.
 func TestGroupLifecycleHookRetentionAndLease(t *testing.T) {
 	cases := []struct {
 		name       string
 		body       string
 		wantStatus int
 		wantBody   string
+		check      func(t *testing.T, f *fixture)
 	}{
-		{"retention accepted", `{"retention_days":10}`, http.StatusOK, `"retention_days":10`},
-		{"retention below minimum", `{"retention_days":0}`, http.StatusBadRequest, `"status":400`},
-		{"lease accepted", `{"lock_lease_duration":"10m"}`, http.StatusOK, `"lock_lease_duration":"10m"`},
-		{"lease below minimum", `{"lock_lease_duration":"4m"}`, http.StatusBadRequest, `"status":400`},
-		{"two intents", `{"status":"active","retention_days":5}`, http.StatusBadRequest, `"status":400`},
-		{"protected field", `{"name":"renamed"}`, http.StatusBadRequest, `"status":400`},
-		{"confirmation alone", `{"confirm_destructive":true}`, http.StatusBadRequest, `"status":400`},
+		{"retention accepted", `{"retention_days":10}`, http.StatusOK, `"retention_days":10`, nil},
+		{"retention below minimum", `{"retention_days":0}`, http.StatusBadRequest, `"status":400`, nil},
+		{"lease accepted", `{"lock_lease_duration":"10m"}`, http.StatusOK, `"lock_lease_duration":"10m"`, nil},
+		{"lease below minimum", `{"lock_lease_duration":"4m"}`, http.StatusBadRequest, `"status":400`, nil},
+		{"two intents", `{"status":"active","retention_days":5}`, http.StatusBadRequest, `"status":400`, nil},
+		{"protected name", `{"name":"renamed"}`, http.StatusBadRequest, `"status":400`, func(t *testing.T, f *fixture) {
+			t.Helper()
+
+			if got := groupRecord(t, f, f.group.ID).GetString("name"); got != fixtureGroupName {
+				t.Errorf("group name = %q, want %q", got, fixtureGroupName)
+			}
+		}},
+		{
+			"protected request time",
+			`{"retirement_requested_at":"2020-01-01T00:00:00Z"}`,
+			http.StatusBadRequest,
+			`"status":400`,
+			func(t *testing.T, f *fixture) {
+				t.Helper()
+
+				if got := groupRecord(t, f, f.group.ID).GetDateTime("retirement_requested_at"); !got.IsZero() {
+					t.Errorf("retirement_requested_at = %v, want zero", got)
+				}
+			},
+		},
+		{
+			"protected from status",
+			`{"retirement_from_status":"suspended"}`,
+			http.StatusBadRequest,
+			`"status":400`,
+			func(t *testing.T, f *fixture) {
+				t.Helper()
+
+				if got := groupRecord(t, f, f.group.ID).GetString("retirement_from_status"); got != "" {
+					t.Errorf("retirement_from_status = %q, want empty", got)
+				}
+			},
+		},
+		{
+			"protected wrapped key",
+			`{"wrapped_key":"evil"}`,
+			http.StatusBadRequest,
+			`"status":400`,
+			func(t *testing.T, f *fixture) {
+				t.Helper()
+
+				if got := groupRecord(t, f, f.group.ID).GetString("wrapped_key"); got == "" || got == "evil" {
+					t.Errorf("wrapped_key = %q, want the generated key unchanged", got)
+				}
+			},
+		},
+		{"confirmation alone", `{"confirm_destructive":true}`, http.StatusBadRequest, `"status":400`, nil},
 	}
 
 	for _, test := range cases {
@@ -325,6 +372,10 @@ func TestGroupLifecycleHookRetentionAndLease(t *testing.T) {
 				ExpectedStatus:  test.wantStatus,
 				ExpectedContent: []string{test.wantBody},
 			})
+
+			if test.check != nil {
+				test.check(t, f)
+			}
 		})
 	}
 
@@ -365,6 +416,32 @@ func TestGroupLifecycleHookRetentionAndLease(t *testing.T) {
 			t.Errorf("retention audit details = %v, want from 30 to 10", details)
 		}
 	})
+}
+
+// TestGroupLifecycleHookPendingAdministration proves the hook leaves
+// administration available while the group is pending retirement.
+func TestGroupLifecycleHookPendingAdministration(t *testing.T) {
+	f := newFixture(t)
+	requestRetirementThroughStore(t, f)
+
+	runScenario(t, f, pbtests.ApiScenario{
+		Method:             http.MethodPatch,
+		URL:                groupRecordURL + "/" + f.group.ID,
+		Headers:            userAuthHeaders(f),
+		Body:               strings.NewReader(`{"retention_days":10}`),
+		ExpectedStatus:     http.StatusOK,
+		ExpectedContent:    []string{`"retention_days":10`, `"status":"pending_retirement"`},
+		NotExpectedContent: []string{"retirement_from_status"},
+	})
+
+	group := groupRecord(t, f, f.group.ID)
+	if got := group.GetInt("retention_days"); got != 10 {
+		t.Errorf("retention_days = %d, want 10 while pending retirement", got)
+	}
+
+	if got := group.GetString("status"); got != "pending_retirement" {
+		t.Errorf("group status = %q, want %q", got, "pending_retirement")
+	}
 }
 
 // TestGroupLifecycleHookTerminal proves the lifecycle handler replaced the

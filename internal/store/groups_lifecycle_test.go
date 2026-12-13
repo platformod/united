@@ -825,3 +825,161 @@ func auditByDetail(t *testing.T, events []*core.Record, key, want string) *core.
 
 	return nil
 }
+
+// lifecycleAuditTotal returns every audit row for one group.
+func lifecycleAuditTotal(t *testing.T, f *lifecycleFixture, groupID string) int {
+	t.Helper()
+
+	records, err := f.app.FindRecordsByFilter(
+		"audit_events",
+		"group_id = {:group}",
+		"",
+		0,
+		0,
+		dbx.Params{"group": groupID},
+	)
+	if err != nil {
+		t.Fatalf("find audit events: %v", err)
+	}
+
+	return len(records)
+}
+
+// TestGroupLifecycleAuditFailuresRollBack proves an audit failure rolls back
+// the whole transition, including retention and lease changes.
+//
+//nolint:cyclop,funlen,gocognit // Each transition needs its own fixture and audit count.
+func TestGroupLifecycleAuditFailuresRollBack(t *testing.T) {
+	t.Run("suspend", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		ctx := context.Background()
+		before := lifecycleAuditTotal(t, f, f.group.ID)
+
+		f.store.TestFailNextAudit()
+
+		if err := f.store.SuspendGroup(ctx, lifecycleSuperuserActor(), f.group.ID); err == nil {
+			t.Fatal("SuspendGroup() error = nil, want the injected audit failure")
+		}
+
+		group := lifecycleGroup(t, f, f.group.ID)
+		if got := group.GetString("status"); got != "active" {
+			t.Errorf("group status = %q after a rolled-back suspend, want %q", got, "active")
+		}
+
+		if group.GetBool("confirm_destructive") {
+			t.Error("confirm_destructive is set after a rolled-back suspend")
+		}
+
+		if got := lifecycleAuditTotal(t, f, f.group.ID); got != before {
+			t.Errorf("audit rows = %d after a rolled-back suspend, want %d", got, before)
+		}
+	})
+
+	t.Run("retirement request", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		ctx := context.Background()
+		before := lifecycleAuditTotal(t, f, f.group.ID)
+
+		f.store.TestFailNextAudit()
+
+		if err := f.store.RequestRetirement(ctx, lifecycleOwnerActor(f), f.group.ID, true); err == nil {
+			t.Fatal("RequestRetirement() error = nil, want the injected audit failure")
+		}
+
+		group := lifecycleGroup(t, f, f.group.ID)
+		if got := group.GetString("status"); got != "active" {
+			t.Errorf("group status = %q after a rolled-back request, want %q", got, "active")
+		}
+
+		if got := group.GetDateTime("retirement_requested_at"); !got.IsZero() {
+			t.Errorf("retirement_requested_at = %v after a rolled-back request, want zero", got)
+		}
+
+		if got := group.GetString("retirement_from_status"); got != "" {
+			t.Errorf("retirement_from_status = %q after a rolled-back request, want empty", got)
+		}
+
+		if group.GetBool("confirm_destructive") {
+			t.Error("confirm_destructive is set after a rolled-back request")
+		}
+
+		if got := lifecycleAuditTotal(t, f, f.group.ID); got != before {
+			t.Errorf("audit rows = %d after a rolled-back request, want %d", got, before)
+		}
+	})
+
+	t.Run("retirement cancel", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		ctx := context.Background()
+
+		if err := f.store.RequestRetirement(ctx, lifecycleOwnerActor(f), f.group.ID, true); err != nil {
+			t.Fatalf("RequestRetirement() error = %v", err)
+		}
+
+		requestedAt := lifecycleGroup(t, f, f.group.ID).GetDateTime("retirement_requested_at").Time()
+		before := lifecycleAuditTotal(t, f, f.group.ID)
+
+		f.store.TestFailNextAudit()
+
+		if err := f.store.CancelRetirement(ctx, lifecycleOwnerActor(f), f.group.ID); err == nil {
+			t.Fatal("CancelRetirement() error = nil, want the injected audit failure")
+		}
+
+		group := lifecycleGroup(t, f, f.group.ID)
+		if got := group.GetString("status"); got != "pending_retirement" {
+			t.Errorf("group status = %q after a rolled-back cancel, want %q", got, "pending_retirement")
+		}
+
+		if got := group.GetDateTime("retirement_requested_at").Time(); !got.Equal(requestedAt) {
+			t.Errorf("retirement_requested_at = %v after a rolled-back cancel, want %v", got, requestedAt)
+		}
+
+		if got := len(lifecycleAudits(t, f, f.group.ID, "group_retirement_cancelled")); got != 0 {
+			t.Errorf("group_retirement_cancelled events = %d, want 0", got)
+		}
+
+		if got := lifecycleAuditTotal(t, f, f.group.ID); got != before {
+			t.Errorf("audit rows = %d after a rolled-back cancel, want %d", got, before)
+		}
+	})
+
+	t.Run("retention", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		ctx := context.Background()
+		before := lifecycleAuditTotal(t, f, f.group.ID)
+
+		f.store.TestFailNextAudit()
+
+		if err := f.store.SetRetentionDays(ctx, lifecycleOwnerActor(f), f.group.ID, 10); err == nil {
+			t.Fatal("SetRetentionDays() error = nil, want the injected audit failure")
+		}
+
+		if got := lifecycleGroup(t, f, f.group.ID).GetInt("retention_days"); got != 30 {
+			t.Errorf("retention_days = %d after a rolled-back change, want 30", got)
+		}
+
+		if got := lifecycleAuditTotal(t, f, f.group.ID); got != before {
+			t.Errorf("audit rows = %d after a rolled-back retention change, want %d", got, before)
+		}
+	})
+
+	t.Run("lease override", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		ctx := context.Background()
+		before := lifecycleAuditTotal(t, f, f.group.ID)
+
+		f.store.TestFailNextAudit()
+
+		if err := f.store.SetLeaseOverride(ctx, lifecycleOwnerActor(f), f.group.ID, "10m"); err == nil {
+			t.Fatal("SetLeaseOverride() error = nil, want the injected audit failure")
+		}
+
+		if got := lifecycleGroup(t, f, f.group.ID).GetString("lock_lease_duration"); got != "" {
+			t.Errorf("lock_lease_duration = %q after a rolled-back change, want empty", got)
+		}
+
+		if got := lifecycleAuditTotal(t, f, f.group.ID); got != before {
+			t.Errorf("audit rows = %d after a rolled-back lease change, want %d", got, before)
+		}
+	})
+}
