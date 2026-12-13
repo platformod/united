@@ -115,6 +115,8 @@ func registerRoutes(group *router.RouterGroup[*core.RequestEvent], deps Deps) {
 	publish := publishStateHandler(deps)
 	group.POST("/{group}/{name}", publish)
 	group.PUT("/{group}/{name}", publish)
+	group.Route(lockMethod, "/{group}/{name}", lockHandler(deps))
+	group.Route(unlockMethod, "/{group}/{name}", unlockHandler(deps))
 
 	// HEAD and unknown methods need no credential to report the method contract.
 	head := group.HEAD("/{group}/{name}", methodNotAllowed)

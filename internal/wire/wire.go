@@ -74,6 +74,7 @@ func Register(app core.App, deps Deps) error {
 		httpapi.Register(se, httpapi.Deps{
 			Verifier: st,
 			States:   st,
+			Locks:    st,
 			Clock:    clock,
 			Logger:   deps.Logger,
 			Config:   deps.Config,
