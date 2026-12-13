@@ -1,0 +1,61 @@
+name: terraform-matrix
+
+# Runs alongside the test workflow rather than after it. A workflow_run trigger
+# would either lose the pull-request context or need a token to recover it; the
+# harness is independent of the unit tests, so parallel pull_request runs keep
+# the matrix on the same commit with the normal required-check context.
+on:
+  pull_request:
+    branches:
+      - main
+      - v2
+
+permissions: read-all
+
+jobs:
+  client:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: terraform-1.16.7
+            tool: terraform
+            version: "1.16.7"
+            binary: terraform
+          - name: terraform-1.17.2
+            tool: terraform
+            version: "1.17.2"
+            binary: terraform
+          - name: opentofu-1.12.13
+            tool: opentofu
+            version: "1.12.13"
+            binary: tofu
+          - name: opentofu-1.13.11
+            tool: opentofu
+            version: "1.13.11"
+            binary: tofu
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Setup mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4  # v5.4.0
+        with:
+          version: 2026.11.14
+          install: true
+      - name: Setup Terraform
+        if: matrix.tool == 'terraform'
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e  # v4.0.1
+        with:
+          terraform_version: ${{ matrix.version }}
+          terraform_wrapper: false
+      - name: Setup OpenTofu
+        if: matrix.tool == 'opentofu'
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4  # v2.0.2
+        with:
+          tofu_version: ${{ matrix.version }}
+          tofu_wrapper: false
+      - name: Run the harness with ${{ matrix.binary }}
+        run: make -C tests TF=${{ matrix.binary }}
