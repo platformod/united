@@ -8,7 +8,8 @@ before:
     - go mod tidy
 
 builds:
-  - env:
+  - main: ./cmd/united
+    env:
       - CGO_ENABLED=0
     goos:
       - linux
@@ -27,13 +28,14 @@ archives:
       {{- else }}{{ .Arch }}{{ end }}
       {{- if .Arm }}v{{ .Arm }}{{ end }}
 dockers:
+  # This release publishes only tag-exact and major.minor images. latest and
+  # v0 keep pointing at the v0.1.7 image until the replatform is complete.
   - id: amd64
     goarch: amd64
     use: buildx
     image_templates:
       - "ghcr.io/platformod/united:{{ .Tag }}-amd64"
-      - "ghcr.io/platformod/united:v{{ .Major }}-amd64"
-      - "ghcr.io/platformod/united:latest-amd64"
+      - "ghcr.io/platformod/united:{{ .Major }}.{{ .Minor }}-amd64"
     build_flag_templates:
       - "--label=org.opencontainers.image.created={{.Date}}"
       - "--label=org.opencontainers.image.title={{.ProjectName}}"
@@ -46,8 +48,7 @@ dockers:
     use: buildx
     image_templates:
       - "ghcr.io/platformod/united:{{ .Tag }}-arm64"
-      - "ghcr.io/platformod/united:v{{ .Major }}-arm64"
-      - "ghcr.io/platformod/united:latest-arm64"
+      - "ghcr.io/platformod/united:{{ .Major }}.{{ .Minor }}-arm64"
     build_flag_templates:
       - "--label=org.opencontainers.image.created={{.Date}}"
       - "--label=org.opencontainers.image.title={{.ProjectName}}"
@@ -57,11 +58,11 @@ dockers:
       - "--platform=linux/arm64/v8"
 
 docker_manifests:
-  - name_template: ghcr.io/platformod/united:latest
+  - name_template: ghcr.io/platformod/united:{{ .Tag }}
     image_templates:
       - "ghcr.io/platformod/united:{{ .Tag }}-arm64"
       - "ghcr.io/platformod/united:{{ .Tag }}-amd64"
-  - name_template: ghcr.io/platformod/united:v{{ .Major }}
+  - name_template: ghcr.io/platformod/united:{{ .Major }}.{{ .Minor }}
     image_templates:
       - "ghcr.io/platformod/united:{{ .Tag }}-arm64"
       - "ghcr.io/platformod/united:{{ .Tag }}-amd64"

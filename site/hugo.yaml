@@ -1,0 +1,85 @@
+# Hugo configuration for the United documentation site.
+#
+# Hextra is imported as a Hugo module, so run `hugo mod tidy` in this directory
+# after changing the module requirement.
+baseURL: https://united.platformod.com/
+title: United
+locale: en-US
+defaultContentLanguage: en
+enableRobotsTXT: true
+
+module:
+  imports:
+    - path: github.com/imfing/hextra
+
+# Every content page uses Hextra's documentation layout: sidebar tree,
+# breadcrumbs, and a table of contents. The landing page keeps the home layout
+# because its kind is home, which ignores the `type` cascade.
+cascade:
+  - target:
+      path: "/**"
+    type: docs
+    breadcrumbs: true
+    toc: true
+
+markup:
+  goldmark:
+    renderer:
+      # The theme and these pages use shortcodes that emit HTML.
+      unsafe: true
+  highlight:
+    noClasses: false
+
+menu:
+  main:
+    - name: How-to
+      pageRef: /how-to
+      weight: 10
+    - name: Reference
+      pageRef: /reference
+      weight: 20
+    - name: Explanation
+      pageRef: /explanation
+      weight: 30
+    - name: Tutorials
+      pageRef: /tutorials
+      weight: 40
+    - name: Search
+      weight: 50
+      params:
+        type: search
+    - name: Theme
+      weight: 60
+      params:
+        type: theme-toggle
+
+params:
+  description: United is a multitenant Terraform HTTP backend that runs as one embedded PocketBase process.
+  navbar:
+    displayTitle: true
+    displayLogo: false
+    width: normal
+  theme:
+    default: system
+    displayToggle: true
+  footer:
+    # The project footer partial carries the real copyright line.
+    displayCopyright: false
+    displayPoweredBy: false
+  search:
+    enable: true
+    type: flexsearch
+    flexsearch:
+      index: content
+      tokenize: forward
+  toc:
+    displayTags: false
+  highlight:
+    copy:
+      enable: true
+      display: hover
+  editURL:
+    enable: true
+    base: https://github.com/platformod/united/edit/main/site/content
+  page:
+    displayPagination: true

@@ -1,16 +1,5 @@
-# If you change this, be sure to update .github/workflows/terraform-test.yml
+# LocalStack backs the S3 storage tests that Slice 2 rewrites.
 services:
-  nginx:
-    image: nginx:1.31@sha256:6a3df739b6312289e87d70947d900669c1b3087474ece5814b9c01bbf2e6dde3
-    ports:
-      - 8085:80
-    volumes:
-      - ./tests/nginx.conf:/etc/nginx/nginx.conf:ro
-  redis:
-    image: redis:8.12-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
-    restart: always
-    ports:
-      - "6379:6379"
   localstack:
     container_name: "${LOCALSTACK_DOCKER_NAME:-localstack-main}"
     image: localstack/localstack:4.14@sha256:3ebc37595918b8accb852f8048fef2aff047d465167edd655528065b07bc364a

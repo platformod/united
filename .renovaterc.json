@@ -20,6 +20,19 @@
         "github-actions"
       ],
       "matchUpdateTypes": ["minor", "patch"]
+    },
+    {
+      "automerge": false,
+      "description": "Move pinned runtime versions deliberately.",
+      "matchPackageNames": [
+        "github.com/pocketbase/pocketbase",
+        "go.opentelemetry.io/**",
+        "gohugoio/hugo",
+        "hugo",
+        "hugo-extended",
+        "github.com/imfing/hextra",
+        "imfing/hextra"
+      ]
     }
   ],
   "automergeSchedule": ["every weekend"],

@@ -34,14 +34,14 @@ Tests: a write under a live lease extends `lock_expires_at`; a write after expir
 
 ### 2. `internal/crypto` may import only PocketBase's `tools/security`
 
-The dependency rule keeps its shape: `config`, `apperr`, `telemetry`, `crypto`, and `state` never import the PocketBase framework. The one exception is `github.com/pocketbase/pocketbase/tools/security`, which is pure Go and holds the sanctioned cipher.
+The dependency rule keeps its shape: `config`, `telemetry`, `crypto`, and `state` never import the PocketBase framework. The one exception is `github.com/pocketbase/pocketbase/tools/security`, which is pure Go and holds the sanctioned cipher.
 
 The depguard rule denies `github.com/pocketbase/pocketbase` and allows that one package path; in `lax` mode the longer allow entry wins. #413's "one cipher, no competing construction" is unchanged.
 
 Consequences:
 
 - United must enforce `len(key) == 32` itself; `security.Encrypt` silently accepts 16- and 24-byte keys as AES-128 and AES-192.
-- `security.Decrypt` panics on ciphertext shorter than its 12-byte nonce, so every call site guards the length and returns a classed error.
+- `security.Decrypt` panics on ciphertext shorter than its 12-byte nonce, so every call site guards the length and returns a sentinel error.
 
 Refines #562. #413 and #415 are unchanged.
 
@@ -68,6 +68,10 @@ Deployment hardening is operator-owned and must be documented: the dashboard and
 Supersedes any plan or ticket wording that implies superuser containment. Refines #415, #416, and #420; #417's existing "dashboard unreachable from the edge and superuser API reachable only over TLS with documented hardening" becomes the operative requirement.
 
 Tests are scoped to the principal they name: "append-only for non-superuser principals", "validators reject for every save path", "file download denied for every principal".
+
+### Slice 1 leaves the users rules closed
+
+Slice 1 sets `users.updateRule` and `users.deleteRule` to nil, so only a superuser can update or delete a user. This is a deliberate conservative choice, not an omission: Slice 1 ships no account lifecycle. Task 3.9 re-grants self-update and self-delete through the lifecycle described in [ADR 0003](0003-user-account-lifecycle.md).
 
 ## Consequences
 
