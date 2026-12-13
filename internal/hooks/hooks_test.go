@@ -373,29 +373,40 @@ func saveErr(f *fixture, record *core.Record) error {
 	return f.app.Save(record)
 }
 
-// TestVersionFieldsImmutable proves a direct save cannot change a version's
-// file, byte count, digest, or logical-state relation after creation.
-func TestVersionFieldsImmutable(t *testing.T) {
-	f := newFixture(t)
+// versionMutation is one immutable-field violation.
+type versionMutation struct {
+	name   string
+	mutate func(*core.Record)
+}
 
-	current := publish(t, f, fixtureStateName, []byte(`{"serial":1}`), "")
-	other := publish(t, f, "other", []byte(`{"serial":2}`), "")
+// versionMutationCases returns every immutable-field violation a version update
+// must reject. The same-name upload is the important case because every stored
+// file is named state.json.
+func versionMutationCases(t *testing.T, otherStateID string) []versionMutation {
+	t.Helper()
 
-	original := versionRecord(t, f, current.ID)
+	file := func(name string) *filesystem.File {
+		t.Helper()
 
-	cases := []struct {
-		name   string
-		mutate func(*core.Record)
-	}{
+		upload, err := filesystem.NewFileFromBytes([]byte("replacement"), name)
+		if err != nil {
+			t.Fatalf("build replacement file %q: %v", name, err)
+		}
+
+		return upload
+	}
+
+	return []versionMutation{
 		{
-			name: "file",
+			name: "renamed file",
 			mutate: func(record *core.Record) {
-				file, err := filesystem.NewFileFromBytes([]byte("replacement"), "other.json")
-				if err != nil {
-					t.Fatalf("build replacement file: %v", err)
-				}
-
-				record.Set("file", file)
+				record.Set("file", file("other.json"))
+			},
+		},
+		{
+			name: "same-name file",
+			mutate: func(record *core.Record) {
+				record.Set("file", file("state.json"))
 			},
 		},
 		{
@@ -413,10 +424,23 @@ func TestVersionFieldsImmutable(t *testing.T) {
 		{
 			name: "logical_state",
 			mutate: func(record *core.Record) {
-				record.Set("logical_state", other.StateID)
+				record.Set("logical_state", otherStateID)
 			},
 		},
 	}
+}
+
+// TestVersionFieldsImmutable proves a direct save cannot change a version's
+// file, byte count, digest, or logical-state relation after creation.
+func TestVersionFieldsImmutable(t *testing.T) {
+	f := newFixture(t)
+
+	current := publish(t, f, fixtureStateName, []byte(`{"serial":1}`), "")
+	other := publish(t, f, "other", []byte(`{"serial":2}`), "")
+
+	original := versionRecord(t, f, current.ID)
+
+	cases := versionMutationCases(t, other.StateID)
 
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -710,13 +734,14 @@ func TestEnrichHidesSecrets(t *testing.T) {
 			Headers:            authHeaders(f),
 			ExpectedStatus:     http.StatusOK,
 			ExpectedContent:    []string{`"items"`},
-			NotExpectedContent: []string{"lock_payload", "OperationTypeApply", "state.json"},
+			NotExpectedContent: []string{"lock_id", "lock_payload", "OperationTypeApply", "state.json"},
 		})
 	})
 }
 
 // TestEnrichAddsLockMetadata proves logical_states responses carry the lock
-// fields and a live marker, while an expired lease is marked not live.
+// timing fields and a live marker, never the lock ID, and that an expired lease
+// is marked not live.
 func TestEnrichAddsLockMetadata(t *testing.T) {
 	f := newFixture(t)
 
@@ -739,14 +764,12 @@ func TestEnrichAddsLockMetadata(t *testing.T) {
 	}
 
 	res := runScenario(t, f, pbtests.ApiScenario{
-		Method:         http.MethodGet,
-		URL:            "/api/collections/logical_states/records",
-		Headers:        authHeaders(f),
-		ExpectedStatus: http.StatusOK,
-		ExpectedContent: []string{
-			`"lock_id":"live-lock-id"`,
-			`"lock_expires_at"`,
-		},
+		Method:             http.MethodGet,
+		URL:                "/api/collections/logical_states/records",
+		Headers:            authHeaders(f),
+		ExpectedStatus:     http.StatusOK,
+		ExpectedContent:    []string{`"lock_expires_at"`},
+		NotExpectedContent: []string{"lock_id"},
 	})
 
 	var body struct {
@@ -757,16 +780,17 @@ func TestEnrichAddsLockMetadata(t *testing.T) {
 		t.Fatalf("decode logical_states response: %v", err)
 	}
 
-	assertLockMetadata(t, findItem(t, body.Items, "name", "live-lock"), "live-lock-id", true)
-	assertLockMetadata(t, findItem(t, body.Items, "name", "expired-lock"), "expired-lock-id", false)
+	assertLockMetadata(t, findItem(t, body.Items, "name", "live-lock"), true)
+	assertLockMetadata(t, findItem(t, body.Items, "name", "expired-lock"), false)
 }
 
-// assertLockMetadata checks the three lock fields and the live marker.
-func assertLockMetadata(t *testing.T, item map[string]any, wantID string, wantLive bool) {
+// assertLockMetadata checks the timing fields and the live marker and proves the
+// lock ID is absent.
+func assertLockMetadata(t *testing.T, item map[string]any, wantLive bool) {
 	t.Helper()
 
-	if got := item["lock_id"]; got != wantID {
-		t.Errorf("lock_id = %v, want %q", got, wantID)
+	if got, ok := item["lock_id"]; ok {
+		t.Errorf("lock_id = %v, want it hidden", got)
 	}
 
 	if _, ok := item["lock_acquired_at"]; !ok {

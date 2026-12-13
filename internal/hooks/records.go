@@ -60,7 +60,10 @@ func validateStateVersion(e *core.RecordEvent) error {
 		return e.Next()
 	}
 
-	if fileFieldName(e.Record) != fileFieldName(original) {
+	// Every version file is named state.json, so a same-name replacement upload
+	// would pass a name comparison. The store never uploads a file after create,
+	// so any upload on update is a replacement and must be rejected.
+	if containsFileUpload(e.Record.GetRaw("file")) || fileFieldName(e.Record) != fileFieldName(original) {
 		return immutableFieldError("file")
 	}
 
@@ -90,8 +93,7 @@ func immutableFieldError(field string) error {
 	}
 }
 
-// fileFieldName returns the stored file name for a raw file field value. A
-// replaced file is a *filesystem.File and must be compared by name.
+// fileFieldName returns the stored file name for a raw file field value.
 func fileFieldName(record *core.Record) string {
 	switch value := record.GetRaw("file").(type) {
 	case string:
@@ -103,6 +105,33 @@ func fileFieldName(record *core.Record) string {
 	}
 
 	return ""
+}
+
+// containsFileUpload reports whether a raw file field value holds an upload.
+// Uploads can be single files, legacy values, or slices depending on MaxSelect.
+func containsFileUpload(raw any) bool {
+	switch value := raw.(type) {
+	case *filesystem.File:
+		return value != nil
+	case filesystem.File:
+		return true
+	case []*filesystem.File:
+		for _, file := range value {
+			if file != nil {
+				return true
+			}
+		}
+	case []filesystem.File:
+		return len(value) > 0
+	case []any:
+		for _, item := range value {
+			if containsFileUpload(item) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // validateLogicalState enforces the name, lifecycle, lock, and committed

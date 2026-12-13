@@ -65,14 +65,15 @@ func enrichCredential(e *core.RecordEnrichEvent) error {
 	return nil
 }
 
-// enrichLogicalState hides the stored lock payload and attaches lock metadata
-// as custom data: the real lock fields plus a live marker.
+// enrichLogicalState hides the lock ID and stored payload and attaches the lock
+// timing fields plus a live marker. Lock IDs are authorization secrets and never
+// leave the server in a record response.
 func enrichLogicalState(e *core.RecordEnrichEvent) error {
 	if err := e.Next(); err != nil {
 		return err
 	}
 
-	e.Record.Hide("lock_payload")
+	e.Record.Hide("lock_id", "lock_payload")
 	e.Record.WithCustomData(true)
 
 	expires := e.Record.GetDateTime("lock_expires_at")

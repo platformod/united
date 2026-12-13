@@ -1115,7 +1115,7 @@ Test names: `TestVersionFieldsImmutable`, `TestLogicalStateCombinationValid`, `T
 Assertions:
 - A direct `app.Save` that changes a version's file, byte count, SHA-256, or logical-state relation is rejected.
 - Committed combinations follow #415. `empty` has no versions and no pointer. `active` has a current version with no `non_current_at`. `tombstoned` may keep the former current version with `non_current_at`. `purged` has no pointer or versions.
-- `OnRecordEnrich` hides `wrapped_key`, `password`, `lock_payload`, and file fields. It adds `lock_id`, `lock_acquired_at`, `lock_expires_at`, and the current/non-current status.
+- `OnRecordEnrich` hides `wrapped_key`, `password`, `lock_payload`, `lock_id`, and file fields. It adds `lock_acquired_at`, `lock_expires_at`, and the current/non-current status, but never the lock ID.
 - A generic REST view of `state_versions` never exposes the file name or file URL.
 - `OnRecordEnrich` strips `groups.confirm_destructive` and `terraform_credentials.rotate_credential` after the default enrichment, for every principal including superusers. Both fields are `false` after every governed save.
 - A logical-state save that sets some but not all lock fields is rejected.
