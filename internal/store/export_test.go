@@ -13,3 +13,13 @@ func (s *Store) TestFailNextAudit() {
 func (s *Store) TestAfterVersionSave(hook func()) {
 	s.testAfterVersionSave = hook
 }
+
+// TestLockCredential takes the credential's mutation guard and returns the
+// release function. It exists only so a test can prove a concurrent mutation
+// returns ErrCredentialBusy instead of waiting.
+func (s *Store) TestLockCredential(credentialID string) func() {
+	guard := s.credentialGuards.guard(credentialID)
+	guard.Lock()
+
+	return guard.Unlock
+}

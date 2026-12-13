@@ -482,6 +482,11 @@ func emptyBody() func() (io.Reader, string) {
 	return jsonBody("{}")
 }
 
+// credentialRotation is a permitted governed credential update body.
+func credentialRotation() func() (io.Reader, string) {
+	return jsonBody(`{"rotate_credential":true}`)
+}
+
 func multipartVersion(stateID string) func() (io.Reader, string) {
 	return func() (io.Reader, string) {
 		var buf bytes.Buffer
@@ -920,10 +925,13 @@ func (fx *rulesFixture) terraformCredentialCases() []ruleCase {
 		{actionUpdate, principalNonMember, credA.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalMember, credA.Id, emptyBody(), updateDenied()},
 		{actionUpdate, principalMemberBoth, credA.Id, emptyBody(), updateDenied()},
-		{actionUpdate, principalOwner, credA.Id, emptyBody(), allow(actionUpdate, credA.Id)},
-		{actionUpdate, principalCrossOwner, credA.Id, emptyBody(), allow(actionUpdate, credA.Id)},
+		// A credential update is governed: the only accepted bodies rotate,
+		// enable, or disable. The matrix submits a rotation so the owner rule,
+		// not the governed handler, decides the status.
+		{actionUpdate, principalOwner, credA.Id, credentialRotation(), allow(actionUpdate, credA.Id)},
+		{actionUpdate, principalCrossOwner, credA.Id, credentialRotation(), allow(actionUpdate, credA.Id)},
 		{actionUpdate, principalCrossOwner, credB.Id, emptyBody(), updateDenied()},
-		{actionUpdate, principalSuperuser, credA.Id, emptyBody(), allow(actionUpdate, credA.Id)},
+		{actionUpdate, principalSuperuser, credA.Id, credentialRotation(), allow(actionUpdate, credA.Id)},
 
 		{actionDelete, principalAnonymous, credA.Id, nil, forbidden()},
 		{actionDelete, principalNonMember, credA.Id, nil, forbidden()},

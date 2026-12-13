@@ -23,6 +23,7 @@ func Register(app core.App, st *store.Store) {
 	registerEnrichHooks(app)
 	registerGroupHooks(app, st)
 	registerMembershipHooks(app, st)
+	registerCredentialHooks(app, st)
 
 	app.OnFileDownloadRequest().Bind(&hook.Handler[*core.FileDownloadRequestEvent]{
 		Id: denyDirectFileDownloadID,
