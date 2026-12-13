@@ -61,7 +61,7 @@ func Register(app core.App, deps Deps) error {
 	}
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
-		if err := keyGate(se.App, deps.Config); err != nil {
+		if err := KeyGate(se.App, deps.Config); err != nil {
 			return err
 		}
 
@@ -112,6 +112,14 @@ type systemClock struct{}
 // Now returns the current time in UTC.
 func (systemClock) Now() time.Time {
 	return time.Now().UTC()
+}
+
+// KeyGate refuses to run when the stored master key identity does not match the
+// configured one. Serve calls it from OnServe, and offline tooling calls it
+// after applying migrations. It never includes the key or the sentinel in an
+// error.
+func KeyGate(app core.App, cfg *config.Config) error {
+	return keyGate(app, cfg)
 }
 
 // keyGate refuses to start when the stored master key identity does not match
