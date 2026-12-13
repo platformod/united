@@ -16,7 +16,10 @@ import (
 
 	"github.com/platformod/united/internal/config"
 	"github.com/platformod/united/internal/crypto"
+	"github.com/platformod/united/internal/httpapi"
 	_ "github.com/platformod/united/internal/migrations" // register domain migrations
+	"github.com/platformod/united/internal/state"
+	"github.com/platformod/united/internal/store"
 	"github.com/platformod/united/internal/telemetry"
 )
 
@@ -42,6 +45,10 @@ type Deps struct {
 	// logging that use it arrive with the Slice 2 routes and hooks.
 	Logger *slog.Logger
 
+	// Clock supplies time to the store and HTTP layer. A nil value uses the UTC
+	// system clock.
+	Clock state.Clock
+
 	Shutdown telemetry.Shutdown
 }
 
@@ -57,7 +64,20 @@ func Register(app core.App, deps Deps) error {
 			return err
 		}
 
-		// Slice 1 registers no custom routes or cron jobs.
+		clock := deps.Clock
+		if clock == nil {
+			clock = systemClock{}
+		}
+
+		st := store.New(se.App, deps.Config, deps.Logger, clock)
+
+		httpapi.Register(se, httpapi.Deps{
+			Verifier: st,
+			States:   st,
+			Clock:    clock,
+			Logger:   deps.Logger,
+			Config:   deps.Config,
+		})
 
 		return se.Next()
 	})
@@ -79,6 +99,14 @@ func Register(app core.App, deps Deps) error {
 	})
 
 	return nil
+}
+
+// systemClock is the production Clock used when Deps.Clock is nil.
+type systemClock struct{}
+
+// Now returns the current time in UTC.
+func (systemClock) Now() time.Time {
+	return time.Now().UTC()
 }
 
 // keyGate refuses to start when the stored master key identity does not match
