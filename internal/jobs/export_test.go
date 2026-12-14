@@ -33,3 +33,35 @@ func SetCleanupBeforeItemForTest(hook func()) func() {
 		cleanupBeforeItem = previous
 	}
 }
+
+// SetOrphanLimitsForTest shrinks the orphan age guard, the brake bounds, and the
+// version page size for one test. It returns a restore function.
+func SetOrphanLimitsForTest(minAge time.Duration, brakeMin, brakePercent, pageSize int) func() {
+	previousAge := orphanMinAge
+	previousMin := orphanBrakeMin
+	previousPercent := orphanBrakePercent
+	previousPage := orphanPageSize
+
+	orphanMinAge = minAge
+	orphanBrakeMin = brakeMin
+	orphanBrakePercent = brakePercent
+	orphanPageSize = pageSize
+
+	return func() {
+		orphanMinAge = previousAge
+		orphanBrakeMin = previousMin
+		orphanBrakePercent = previousPercent
+		orphanPageSize = previousPage
+	}
+}
+
+// SetOrphanBeforeDeleteForTest installs a hook that runs after a key is chosen
+// as a candidate and before it is deleted. A nil hook clears it.
+func SetOrphanBeforeDeleteForTest(hook func(key string)) func() {
+	previous := orphanBeforeDelete
+	orphanBeforeDelete = hook
+
+	return func() {
+		orphanBeforeDelete = previous
+	}
+}

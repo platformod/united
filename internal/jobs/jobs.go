@@ -111,22 +111,6 @@ func Shutdown() {
 	g.integrity.Shutdown()
 }
 
-// RunOrphanReconciliation runs one orphan reconciliation pass. It currently
-// acquires the job guard and returns; Task 4.3 replaces the body and keeps the
-// name. A dryRun reports candidates without deleting them.
-func RunOrphanReconciliation(ctx context.Context, deps Deps, dryRun bool) {
-	guard := guardsFor(deps).orphan
-
-	release, ok := guard.Try()
-	if !ok {
-		return
-	}
-
-	defer release()
-
-	logStub(ctx, guard, deps, orphanReconciliationID, slog.Bool("dry_run", dryRun))
-}
-
 // RunIntegrityScan runs one state integrity scan. It currently acquires the job
 // guard and returns; Task 4.4 replaces the body and keeps the name.
 func RunIntegrityScan(ctx context.Context, deps Deps) {
