@@ -691,3 +691,41 @@ func TestMembershipDeleteFinalOwner(t *testing.T) {
 		t.Error("the final owner membership was deleted")
 	}
 }
+
+// TestSuperuserMemberCreateRejected proves a superuser cannot create a plain
+// member membership outside the governed owner-recovery path, and that the
+// rejected create writes no row.
+func TestSuperuserMemberCreateRejected(t *testing.T) {
+	f := newFixture(t)
+
+	target, _ := createAuthUser(t, f, "member-create@example.test")
+
+	before, err := f.app.CountRecords("group_memberships")
+	if err != nil {
+		t.Fatalf("count memberships: %v", err)
+	}
+
+	runScenario(t, f, pbtests.ApiScenario{
+		Method:  http.MethodPost,
+		URL:     membershipsURL,
+		Headers: authHeaders(f),
+		Body: strings.NewReader(
+			`{"group":"` + f.group.ID + `","user":"` + target.Id + `","role":"member"}`,
+		),
+		ExpectedStatus:  http.StatusBadRequest,
+		ExpectedContent: []string{`"status":400`, "Memberships are created by accepting an invitation."},
+	})
+
+	if membershipByUser(t, f, target.Id) != nil {
+		t.Error("a rejected superuser member create wrote a membership")
+	}
+
+	after, err := f.app.CountRecords("group_memberships")
+	if err != nil {
+		t.Fatalf("count memberships: %v", err)
+	}
+
+	if after != before {
+		t.Errorf("memberships = %d, want the unchanged %d", after, before)
+	}
+}

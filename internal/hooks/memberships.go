@@ -230,18 +230,21 @@ func updateMembershipRequest(e *core.RecordRequestEvent, st *store.Store) error 
 	return e.JSON(http.StatusOK, record)
 }
 
-// createMembershipRequest handles the superuser owner-recovery create path.
+// createMembershipRequest handles only the superuser owner-recovery create.
 //
-// It replaces the default create only when a superuser adds an owner, which
-// the store allows only while the group is suspended. Every other create calls
-// e.Next() so the collection rules still decide it.
+// It is a deliberate terminal replacement: every other create is rejected
+// because memberships are created only by accepting an invitation. The default
+// create would save the client-supplied membership without an invitation check
+// or an audit event, so this handler never calls e.Next().
+// TestSuperuserMemberCreateRejected asserts that no default create runs for a
+// superuser member create.
 func createMembershipRequest(e *core.RecordRequestEvent, st *store.Store) error {
 	if e.Auth == nil {
 		return e.UnauthorizedError("Authentication is required.", nil)
 	}
 
 	if !e.Auth.IsSuperuser() || e.Record.GetString("role") != ownerRole {
-		return e.Next()
+		return e.BadRequestError("Memberships are created by accepting an invitation.", nil)
 	}
 
 	groupID := e.Record.GetString("group")
