@@ -111,21 +111,6 @@ func Shutdown() {
 	g.integrity.Shutdown()
 }
 
-// RunRetentionCleanup runs one retention cleanup pass. It currently acquires
-// the job guard and returns; Task 4.2 replaces the body and keeps the name.
-func RunRetentionCleanup(ctx context.Context, deps Deps) {
-	guard := guardsFor(deps).retention
-
-	release, ok := guard.Try()
-	if !ok {
-		return
-	}
-
-	defer release()
-
-	logStub(ctx, guard, deps, retentionCleanupID)
-}
-
 // RunOrphanReconciliation runs one orphan reconciliation pass. It currently
 // acquires the job guard and returns; Task 4.3 replaces the body and keeps the
 // name. A dryRun reports candidates without deleting them.
