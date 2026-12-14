@@ -97,9 +97,17 @@ func updateUserRequest(e *core.RecordRequestEvent, st *store.Store) error {
 	}
 
 	for field := range info.Body {
-		if _, allowed := userUpdateFields[field]; !allowed {
-			return e.BadRequestError("Only the name, email, password, or disabled flag can change.", nil)
+		if _, allowed := userUpdateFields[field]; allowed {
+			continue
 		}
+
+		// A superuser may verify an account whose email cannot be delivered.
+		// The self-update path never accepts it.
+		if field == "verified" && e.Auth.IsSuperuser() {
+			continue
+		}
+
+		return e.BadRequestError("Only the name, email, password, or disabled flag can change.", nil)
 	}
 
 	actor := requestActor(e)
@@ -109,7 +117,7 @@ func updateUserRequest(e *core.RecordRequestEvent, st *store.Store) error {
 		return applyDisabledChange(e, st, actor, info.Body)
 	}
 
-	return applyProfileChange(e, st, actor, info.Body, ctx)
+	return applyProfileChange(e, st, actor, info.Body, ctx, e.Auth.IsSuperuser())
 }
 
 // applyDisabledChange deactivates or reactivates one account. The disabled flag
@@ -144,35 +152,75 @@ func applyDisabledChange(
 	return respondWithUser(e)
 }
 
-// applyProfileChange applies the optional name, email, and password fields.
+// profileChange is the parsed optional profile payload.
+type profileChange struct {
+	name     *string
+	email    *string
+	password *string
+	verified *bool
+}
+
+// parseProfileChange reads every optional profile field and returns a static
+// problem message when one has the wrong type or none is present.
+func parseProfileChange(body map[string]any) (profileChange, string) {
+	var (
+		change profileChange
+		ok     bool
+	)
+
+	if change.name, ok = bodyString(body, "name"); !ok {
+		return change, "The name must be a string."
+	}
+
+	if change.email, ok = bodyString(body, "email"); !ok {
+		return change, "The email must be a string."
+	}
+
+	if change.password, ok = bodyString(body, "password"); !ok {
+		return change, "The password must be a string."
+	}
+
+	if change.verified, ok = bodyBool(body, "verified"); !ok {
+		return change, "The verified flag must be a boolean."
+	}
+
+	if change.name == nil && change.email == nil &&
+		change.password == nil && change.verified == nil {
+		return change, "Submit at least one account change."
+	}
+
+	return change, ""
+}
+
+// applyProfileChange applies the optional name, email, password, and
+// superuser-only verified fields.
 func applyProfileChange(
 	e *core.RecordRequestEvent,
 	st *store.Store,
 	actor store.Actor,
 	body map[string]any,
 	ctx context.Context,
+	allowVerified bool,
 ) error {
-	name, ok := bodyString(body, "name")
-	if !ok {
-		return e.BadRequestError("The name must be a string.", nil)
+	change, problem := parseProfileChange(body)
+	if problem != "" {
+		return e.BadRequestError(problem, nil)
 	}
 
-	email, ok := bodyString(body, "email")
-	if !ok {
-		return e.BadRequestError("The email must be a string.", nil)
+	if change.verified != nil && !allowVerified {
+		return e.ForbiddenError("You may not verify your own account.", nil)
 	}
 
-	password, ok := bodyString(body, "password")
-	if !ok {
-		return e.BadRequestError("The password must be a string.", nil)
+	if change.name != nil || change.email != nil || change.password != nil {
+		if err := st.UpdateUserProfile(ctx, actor, e.Record.Id, change.name, change.email, change.password); err != nil {
+			return userProfileError(e, err)
+		}
 	}
 
-	if name == nil && email == nil && password == nil {
-		return e.BadRequestError("Submit at least one account change.", nil)
-	}
-
-	if err := st.UpdateUserProfile(ctx, actor, e.Record.Id, name, email, password); err != nil {
-		return userProfileError(e, err)
+	if change.verified != nil {
+		if err := st.SetUserVerified(ctx, actor, e.Record.Id, *change.verified); err != nil {
+			return userLifecycleError(e, err)
+		}
 	}
 
 	return respondWithUser(e)
@@ -214,11 +262,12 @@ func sendUserVerification(e *core.RecordEvent, logger *slog.Logger) error {
 }
 
 // guardDisabledPasswordAuth rejects a disabled user's password login with 401,
-// the one authentication-failure status in the Terraform contract. The default
-// auth-rule check would report 403 instead. Every other login continues to
-// e.Next().
+// the one authentication-failure status in the Terraform contract, but only
+// when the supplied password is correct. A wrong password falls through to the
+// generic default response, so a prober cannot tell a disabled account from an
+// unknown one. The extra bcrypt check is deliberate.
 func guardDisabledPasswordAuth(e *core.RecordAuthWithPasswordRequestEvent) error {
-	if e.Record != nil && e.Record.GetBool("disabled") {
+	if e.Record != nil && e.Record.GetBool("disabled") && e.Record.ValidatePassword(e.Password) {
 		return e.UnauthorizedError("Authentication is required.", nil)
 	}
 
@@ -234,6 +283,22 @@ func bodyString(body map[string]any, field string) (*string, bool) {
 	}
 
 	value, ok := raw.(string)
+	if !ok {
+		return nil, false
+	}
+
+	return &value, true
+}
+
+// bodyBool reads an optional boolean field. It returns ok=false when the field
+// is present with a non-boolean value.
+func bodyBool(body map[string]any, field string) (*bool, bool) {
+	raw, present := body[field]
+	if !present {
+		return nil, true
+	}
+
+	value, ok := raw.(bool)
 	if !ok {
 		return nil, false
 	}

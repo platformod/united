@@ -3,9 +3,11 @@
 package hooks_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -174,6 +176,60 @@ func TestDeactivateRevokesSessions(t *testing.T) {
 	})
 }
 
+// TestDisabledLoginDoesNotEnumerate proves a disabled account yields a custom
+// 401 only for its correct password; a wrong password is indistinguishable from
+// an unknown user.
+func TestDisabledLoginDoesNotEnumerate(t *testing.T) {
+	login := func(f *fixture, identity, password string, status int) []byte {
+		t.Helper()
+
+		res := runScenario(t, f, pbtests.ApiScenario{
+			Method:          http.MethodPost,
+			URL:             authPassURL,
+			Body:            strings.NewReader(`{"identity":"` + identity + `","password":"` + password + `"}`),
+			ExpectedStatus:  status,
+			ExpectedContent: []string{`"status":` + strconv.Itoa(status)},
+		})
+
+		return readBody(t, res)
+	}
+
+	t.Run("correct password is 401", func(t *testing.T) {
+		f := newFixture(t)
+		addActiveCoOwner(t, f)
+
+		if err := f.st.DeactivateUser(context.Background(), ownerActor(f), f.user.Id); err != nil {
+			t.Fatalf("DeactivateUser() error = %v", err)
+		}
+
+		login(f, fixtureOwnerEmail, fixtureOwnerPass, http.StatusUnauthorized)
+	})
+
+	t.Run("wrong password matches an unknown user", func(t *testing.T) {
+		disabled := newFixture(t)
+		addActiveCoOwner(t, disabled)
+
+		if err := disabled.st.DeactivateUser(
+			context.Background(),
+			ownerActor(disabled),
+			disabled.user.Id,
+		); err != nil {
+			t.Fatalf("DeactivateUser() error = %v", err)
+		}
+
+		disabledBody := login(disabled, fixtureOwnerEmail, "wrong-password-1234567890", http.StatusBadRequest)
+		unknownBody := login(newFixture(t), "nobody@example.test", "wrong-password-1234567890", http.StatusBadRequest)
+
+		if !bytes.Equal(disabledBody, unknownBody) {
+			t.Errorf(
+				"disabled body = %s, unknown body = %s; want identical responses",
+				disabledBody,
+				unknownBody,
+			)
+		}
+	})
+}
+
 // TestFinalOwnerCannotDeactivate proves the last active owner cannot deactivate
 // while the group is active or pending retirement, and a disabled co-owner does
 // not count.
@@ -331,10 +387,11 @@ func TestReactivationSuperuserOnly(t *testing.T) {
 func TestSelfUpdateFieldAllowlist(t *testing.T) {
 	//nolint:govet // The table entries are independent subtests.
 	cases := []struct {
-		name     string
-		body     string
-		status   int
-		contains string
+		name      string
+		body      string
+		status    int
+		contains  string
+		unchanged bool
 	}{
 		{name: "name", body: `{"name":"Ada"}`, status: http.StatusOK, contains: `"name":"Ada"`},
 		{
@@ -345,19 +402,33 @@ func TestSelfUpdateFieldAllowlist(t *testing.T) {
 		},
 		{name: "password", body: `{"password":"` + guestPass + `"}`, status: http.StatusOK, contains: `"id":"`},
 		{name: "disabled true", body: `{"disabled":true}`, status: http.StatusOK, contains: `"disabled":true`},
-		{name: "verified", body: `{"verified":true}`, status: http.StatusBadRequest, contains: `"status":400`},
-		{name: "tokenKey", body: `{"tokenKey":"forged"}`, status: http.StatusBadRequest, contains: `"status":400`},
 		{
-			name:     "emailVisibility",
-			body:     `{"emailVisibility":true}`,
-			status:   http.StatusBadRequest,
-			contains: `"status":400`,
+			name:      "verified",
+			body:      `{"verified":true}`,
+			status:    http.StatusBadRequest,
+			contains:  `"status":400`,
+			unchanged: true,
 		},
 		{
-			name:     "relation",
-			body:     `{"groups":"forged"}`,
-			status:   http.StatusBadRequest,
-			contains: `"status":400`,
+			name:      "tokenKey",
+			body:      `{"tokenKey":"forged"}`,
+			status:    http.StatusBadRequest,
+			contains:  `"status":400`,
+			unchanged: true,
+		},
+		{
+			name:      "emailVisibility",
+			body:      `{"emailVisibility":true}`,
+			status:    http.StatusBadRequest,
+			contains:  `"status":400`,
+			unchanged: true,
+		},
+		{
+			name:      "relation",
+			body:      `{"groups":"forged"}`,
+			status:    http.StatusBadRequest,
+			contains:  `"status":400`,
+			unchanged: true,
 		},
 	}
 
@@ -365,6 +436,7 @@ func TestSelfUpdateFieldAllowlist(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
 			target, token := createAuthUser(t, f, "self-update@example.test")
+			before := findUserByID(t, f, target.Id).FieldsData()
 
 			scenario := pbtests.ApiScenario{
 				Method:         http.MethodPatch,
@@ -382,6 +454,13 @@ func TestSelfUpdateFieldAllowlist(t *testing.T) {
 			if test.name == "password" {
 				if !findUserByID(t, f, target.Id).ValidatePassword(guestPass) {
 					t.Error("the password change did not apply")
+				}
+			}
+
+			if test.unchanged {
+				after := findUserByID(t, f, target.Id).FieldsData()
+				if !reflect.DeepEqual(before, after) {
+					t.Errorf("rejected update changed the record: before %v, after %v", before, after)
 				}
 			}
 		})
@@ -405,6 +484,7 @@ func TestSelfUpdateFieldAllowlist(t *testing.T) {
 	t.Run("another user", func(t *testing.T) {
 		f := newFixture(t)
 		_, token := createAuthUser(t, f, "self-update@example.test")
+		before := findUserByID(t, f, f.user.Id).FieldsData()
 
 		runScenario(t, f, pbtests.ApiScenario{
 			Method:          http.MethodPatch,
@@ -415,8 +495,33 @@ func TestSelfUpdateFieldAllowlist(t *testing.T) {
 			ExpectedContent: []string{`"status":404`},
 		})
 
-		if got := findUserByID(t, f, f.user.Id).GetString("name"); got == "Evil" {
-			t.Error("another user's name was changed")
+		after := findUserByID(t, f, f.user.Id).FieldsData()
+		if !reflect.DeepEqual(before, after) {
+			t.Error("another user's record was changed")
+		}
+	})
+
+	t.Run("superuser verifies", func(t *testing.T) {
+		f := newFixture(t)
+		target, _ := createAuthUser(t, f, "unverified@example.test")
+
+		target.SetVerified(false)
+
+		if err := f.app.Save(target); err != nil {
+			t.Fatalf("unverify target: %v", err)
+		}
+
+		runScenario(t, f, pbtests.ApiScenario{
+			Method:          http.MethodPatch,
+			URL:             usersURL + "/" + target.Id,
+			Headers:         authHeaders(f),
+			Body:            strings.NewReader(`{"verified":true}`),
+			ExpectedStatus:  http.StatusOK,
+			ExpectedContent: []string{`"verified":true`},
+		})
+
+		if !findUserByID(t, f, target.Id).Verified() {
+			t.Error("superuser verification did not apply")
 		}
 	})
 }

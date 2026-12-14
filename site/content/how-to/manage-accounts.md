@@ -17,6 +17,10 @@ curl -sS -X POST http://localhost:8090/api/collections/users/records \
 
 A new account cannot sign in until it completes verification because the `users` authentication rule requires `verified = true`. The server sends the verification email after the record is committed, using the `senderName` and `senderAddress` from `app.Settings().Meta`. Configure SMTP and a real sender before you rely on registration; delivery failure is logged and does not fail the registration.
 
+If verification email cannot be delivered, a superuser may mark the account verified with a patch of `{"verified":true}`. Only a superuser can set `verified`; a self-update cannot, so a user cannot skip verification.
+
+Open registration's abuse control is external. Rate-limit registration and the `auth-*` routes at the edge proxy, and enable PocketBase's built-in limiter for `/api`, which ships disabled. See [Harden a deployment](/how-to/harden-deployment/).
+
 ## Deactivate an account
 
 A user may deactivate their own account, and a superuser may deactivate any account. Send a patch with `disabled` set to `true`.

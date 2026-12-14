@@ -179,6 +179,48 @@ func (s *Store) UpdateUserProfile(
 	return nil
 }
 
+// SetUserVerified marks a user verified or unverified. Only a superuser may
+// call it, which is the operator recovery step when delivery cannot complete
+// the normal verification flow.
+func (s *Store) SetUserVerified(ctx context.Context, actor Actor, userID string, verified bool) error {
+	if actor.Type != "superuser" {
+		return fmt.Errorf("store: set user verified: %w", ErrForbidden)
+	}
+
+	if err := s.app.RunInTransaction(func(txApp core.App) error {
+		user, err := loadUser(txApp, userID)
+		if err != nil {
+			return err
+		}
+
+		if user.Verified() == verified {
+			return nil
+		}
+
+		user.SetVerified(verified)
+
+		if err := txApp.Save(user); err != nil {
+			return fmt.Errorf("store: set user verified: %w", err)
+		}
+
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if s.logger != nil {
+		s.logger.DebugContext(
+			ctx,
+			"user verification changed",
+			"user_id", userID,
+			"verified", verified,
+			"actor_id", actor.ID,
+		)
+	}
+
+	return nil
+}
+
 // RecoverOwner restores ownership of a suspended group. Only a superuser may
 // call it, the group must be suspended, and the target user must exist. The
 // membership is promoted when it exists or created when it does not. This path
@@ -199,8 +241,13 @@ func (s *Store) RecoverOwner(ctx context.Context, actor Actor, groupID, userID s
 			return fmt.Errorf("store: recover owner: %w", ErrConflict)
 		}
 
-		if _, err := loadUser(txApp, userID); err != nil {
+		target, err := loadUser(txApp, userID)
+		if err != nil {
 			return err
+		}
+
+		if target.GetBool("disabled") {
+			return fmt.Errorf("store: recover owner: %w", ErrUserDisabled)
 		}
 
 		if err := restoreOwnerMembership(txApp, groupID, userID); err != nil {

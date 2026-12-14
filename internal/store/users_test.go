@@ -242,6 +242,36 @@ func assertLifecycleEvent(
 	}
 }
 
+// TestRecoverOwnerRejectsDisabledTarget proves recovery cannot land on a
+// disabled user, who could not authenticate as the group owner.
+func TestRecoverOwnerRejectsDisabledTarget(t *testing.T) {
+	f := newFixture(t)
+
+	victim := createUser(t, f.app, lifecycleVictimEmail)
+	setUserDisabled(t, f, victim.Id, true)
+
+	group := createExtraGroup(t, f, secondGroupName)
+	setGroupStatusByID(t, f, group.ID, "suspended")
+
+	err := f.store.RecoverOwner(
+		context.Background(),
+		store.Actor{Type: "superuser", ID: "root", RequestID: "req-super"},
+		group.ID,
+		victim.Id,
+	)
+	if !errors.Is(err, store.ErrUserDisabled) {
+		t.Fatalf("RecoverOwner(disabled) error = %v, want %v", err, store.ErrUserDisabled)
+	}
+
+	if _, err := f.app.FindFirstRecordByFilter(
+		"group_memberships",
+		"group = {:group} && user = {:user}",
+		dbx.Params{"group": group.ID, "user": victim.Id},
+	); err == nil {
+		t.Fatal("a rejected recovery created a membership")
+	}
+}
+
 // TestReactivationAndRecoveryRejectWrongActors proves the store's actor rules
 // for reactivation and exceptional recovery.
 func TestReactivationAndRecoveryRejectWrongActors(t *testing.T) {
