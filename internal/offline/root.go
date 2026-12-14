@@ -31,11 +31,6 @@ const (
 	actorFlag = "actor"
 )
 
-// ErrNotImplemented reports that a command's prologue succeeded but its body
-// still needs an implementation. Only verify with stored versions (until the
-// integrity scan lands) and cleanup return it.
-var ErrNotImplemented = errors.New("not implemented yet")
-
 // Deps carries the offline command dependencies. Config and Logger are
 // optional: a nil Config means each command loads the serve configuration, and
 // Logger is reserved for operational events, never user-facing output.
@@ -149,68 +144,4 @@ func resolveActor(cfg *config.Config, flagValue string) string {
 	}
 
 	return os.Getenv(actorEnv)
-}
-
-// newVerifyCommand returns the verify subcommand. The body reports the stored
-// counts and defers the integrity scan until it exists.
-func newVerifyCommand(deps Deps) *cobra.Command {
-	return newCommand(deps, "verify",
-		"Check that stored state versions decrypt and match their digests",
-		false,
-		func(_ context.Context, _ *config.Config, _ string, out, _ io.Writer) error {
-			return runVerify(deps.App, out)
-		})
-}
-
-// runVerify reports the stored state and version counts. With no versions there
-// is nothing to verify; with versions it refuses to claim a successful check
-// until the integrity scan is implemented.
-func runVerify(app core.App, out io.Writer) error {
-	states, err := app.CountRecords("logical_states")
-	if err != nil {
-		return fmt.Errorf("verify: count logical states: %w", err)
-	}
-
-	versions, err := app.CountRecords("state_versions")
-	if err != nil {
-		return fmt.Errorf("verify: count state versions: %w", err)
-	}
-
-	fmt.Fprintf(out, "logical states: %d\n", states)
-	fmt.Fprintf(out, "state versions: %d\n", versions)
-
-	if versions == 0 {
-		fmt.Fprintln(out, "no state versions to verify")
-
-		return nil
-	}
-
-	fmt.Fprintln(out, "verify: integrity checks are not implemented yet")
-
-	return ErrNotImplemented
-}
-
-// newCleanupCommand returns the cleanup subcommand. The body validates its
-// flags, then reports that the reconciliation is not implemented yet.
-func newCleanupCommand(deps Deps) *cobra.Command {
-	var orphans, force bool
-
-	cmd := newCommand(deps, "cleanup",
-		"Reconcile stored state files with their database records",
-		true,
-		func(_ context.Context, _ *config.Config, _ string, out, _ io.Writer) error {
-			if !orphans && !force {
-				return errors.New("cleanup: pass --orphans to reconcile orphaned state files")
-			}
-
-			fmt.Fprintln(out, "cleanup: not implemented yet")
-
-			return ErrNotImplemented
-		})
-
-	cmd.Flags().BoolVar(&orphans, "orphans", false,
-		"reconcile state versions whose stored file is missing or unreferenced")
-	cmd.Flags().BoolVar(&force, "force", false, "skip the confirmation prompt for a destructive cleanup")
-
-	return cmd
 }
