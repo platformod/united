@@ -103,6 +103,9 @@ if [ "$EXTERNAL" = "1" ]; then
 	[ -n "${TF_HTTP_PASSWORD:-}" ] || fail "TF_HTTP_PASSWORD is required when EXTERNAL=1"
 	export BASE_URL WORK_DIR MATRIX_GROUP_ID TF_HTTP_USERNAME TF_HTTP_PASSWORD
 
+	# Start from a clean work dir so a previous run against another server or
+	# group cannot leave a stale backend configuration behind.
+	rm -rf "$WORK_DIR"
 	mkdir -p "$WORK_DIR"
 	say "external mode: $BASE_URL (group $MATRIX_GROUP_ID)"
 else

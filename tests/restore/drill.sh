@@ -364,12 +364,17 @@ seed_restored() {
 # external mode. The harness never starts, seeds, or stops a server itself.
 run_harness() {
 	mode=$1
+	harness_work="${DRILL_HARNESS_WORK:-.work/restore-drill/harness-$mode}"
 
 	say "harness: full Terraform harness against the restored instance"
 
+	# Start from a clean work dir so a repeated drill cannot reuse a backend
+	# configuration from another restored instance.
+	rm -rf "$REPO_ROOT/$harness_work"
+
 	if ! (
 		cd "$REPO_ROOT"
-		EXTERNAL=1 WORK="${DRILL_HARNESS_WORK:-.work/restore-drill/harness-$mode}" \
+		EXTERNAL=1 WORK="$harness_work" \
 			make -C tests external
 	); then
 		fail "the Terraform harness failed against the restored instance"
