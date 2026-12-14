@@ -253,7 +253,7 @@ func (s *Store) CancelRetirement(ctx context.Context, actor Actor, groupID strin
 
 		return s.writeAudit(
 			txApp,
-			auditGroupRetirementCancelled(actor, groupID, fromStatus, fromStatus),
+			auditGroupRetirementCancelled(actor, groupID, fromStatus),
 		)
 	})
 	if err != nil {

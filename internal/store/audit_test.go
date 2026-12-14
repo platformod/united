@@ -77,7 +77,7 @@ var auditCatalogSampleDetails = map[string]map[string]any{
 		"to":   "active",
 	},
 	"group_retirement_requested": {"from": "active", "retention_days": 30},
-	"group_retirement_cancelled": {"from_status": "active", "to": "active"},
+	"group_retirement_cancelled": {"from_status": "pending_retirement", "to": "active"},
 	"group_retention_changed":    {"from": 30, "to": 10},
 	"group_lease_override_changed": {
 		"from": "",

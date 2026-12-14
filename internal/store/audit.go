@@ -327,14 +327,14 @@ func auditGroupRetirementRequested(actor Actor, groupID, from string, retentionD
 }
 
 // auditGroupRetirementCancelled returns the group_retirement_cancelled event.
-func auditGroupRetirementCancelled(actor Actor, groupID, fromStatus, to string) auditEvent {
+func auditGroupRetirementCancelled(actor Actor, groupID, to string) auditEvent {
 	return auditEvent{
 		Type:        "group_retirement_cancelled",
 		Actor:       actor,
 		SubjectType: "group",
 		SubjectID:   groupID,
 		GroupID:     groupID,
-		Details:     map[string]any{"from_status": fromStatus, "to": to},
+		Details:     map[string]any{"from_status": "pending_retirement", "to": to},
 	}
 }
 

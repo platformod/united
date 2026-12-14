@@ -376,8 +376,8 @@ func TestRetirementCancel(t *testing.T) {
 		}
 
 		details := lifecycleAuditDetails(t, cancelled[0])
-		if got := detailsString(t, details, "from_status"); got != "active" {
-			t.Errorf("cancelled from_status = %q, want %q", got, "active")
+		if got := detailsString(t, details, "from_status"); got != "pending_retirement" {
+			t.Errorf("cancelled from_status = %q, want %q", got, "pending_retirement")
 		}
 
 		if got := detailsString(t, details, "to"); got != "active" {
