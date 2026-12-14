@@ -174,55 +174,114 @@ func auditDetails(t *testing.T, record *core.Record) map[string]any {
 	return details
 }
 
-// TestRekeyAllOrNothing proves one undecryptable wrapped key rolls back every
-// re-wrapped group, the sentinel, the generation, and the audit event.
+// rekeyState captures the columns a rolled-back rekey must restore.
+type rekeyState struct {
+	wrapped    map[string]string
+	generation int
+	sentinel   string
+}
+
+// captureState snapshots every group wrapped key plus the settings.
+func (f *rekeyFixture) captureState(t *testing.T) rekeyState {
+	t.Helper()
+
+	wrapped := make(map[string]string, len(f.groupIDs))
+	for name, groupID := range f.groupIDs {
+		wrapped[name] = f.wrapped(t, groupID)
+	}
+
+	return rekeyState{
+		wrapped:    wrapped,
+		generation: f.generation(t),
+		sentinel:   f.sentinel(t),
+	}
+}
+
+// assertStateUnchanged proves a failed rekey changed no wrapped key, the
+// generation, or the sentinel.
+func (f *rekeyFixture) assertStateUnchanged(t *testing.T, want rekeyState) {
+	t.Helper()
+
+	for name, groupID := range f.groupIDs {
+		if got := f.wrapped(t, groupID); got != want.wrapped[name] {
+			t.Errorf("group %q wrapped key changed after a failed rekey", name)
+		}
+	}
+
+	if got := f.generation(t); got != want.generation {
+		t.Errorf("master_key_generation = %d, want %d after a failed rekey", got, want.generation)
+	}
+
+	if got := f.sentinel(t); got != want.sentinel {
+		t.Error("sentinel changed after a failed rekey")
+	}
+}
+
+// TestRekeyAllOrNothing proves a failure at the final audit step, or on an
+// undecryptable group key, rolls back every group key, the sentinel, the
+// generation, and the audit event.
 func TestRekeyAllOrNothing(t *testing.T) {
-	f := newRekeyFixture(t, "alpha", "beta")
+	t.Run("audit failure rolls back every write", func(t *testing.T) {
+		f := newRekeyFixture(t, "alpha", "beta")
+		before := f.captureState(t)
 
-	alphaID := f.groupIDs["alpha"]
-	betaID := f.groupIDs["beta"]
+		// Fail the last step: every group and the settings have already been
+		// saved when the audit write runs inside the same transaction.
+		f.store.TestFailNextAudit()
 
-	alphaBefore := f.wrapped(t, alphaID)
-	generationBefore := f.generation(t)
-	sentinelBefore := f.sentinel(t)
+		_, _, _, err := f.store.RekeyAll(
+			context.Background(),
+			store.Actor{Type: "offline_operator", ID: testActor},
+			f.oldKey,
+			f.newKey,
+		)
+		if err == nil {
+			t.Fatal("RekeyAll with an injected audit failure error = nil, want a failure")
+		}
 
-	// Corrupt one wrapped key so unwrapping fails after the transaction opens.
-	broken := f.group(t, betaID)
-	broken.Set("wrapped_key", "corrupted-wrapped-key")
+		f.assertStateUnchanged(t, before)
 
-	if err := f.app.Save(broken); err != nil {
-		t.Fatalf("corrupt wrapped key: %v", err)
-	}
+		if got := len(f.auditEvents(t, "master_key_rekeyed")); got != 0 {
+			t.Errorf("master_key_rekeyed events = %d, want 0 after rollback", got)
+		}
+	})
 
-	_, _, err := f.run(t,
-		"rekey",
-		"--old-key", f.oldText,
-		"--new-key", f.newText,
-		"--actor", testActor,
-	)
-	if err == nil {
-		t.Fatal("rekey with a corrupted wrapped key error = nil, want a failure")
-	}
+	t.Run("undecryptable group key rolls back earlier groups", func(t *testing.T) {
+		f := newRekeyFixture(t, "alpha", "beta")
 
-	if got := f.wrapped(t, alphaID); got != alphaBefore {
-		t.Error("rollback did not restore the first group's wrapped key")
-	}
+		betaID := f.groupIDs["beta"]
 
-	if got := f.wrapped(t, betaID); got != "corrupted-wrapped-key" {
-		t.Error("rollback did not restore the corrupted group's wrapped key")
-	}
+		// Corrupt one wrapped key so unwrapping fails after the transaction
+		// opens, possibly after an earlier group was already re-wrapped.
+		broken := f.group(t, betaID)
+		broken.Set("wrapped_key", "corrupted-wrapped-key")
 
-	if got := f.generation(t); got != generationBefore {
-		t.Errorf("master_key_generation = %d, want %d after rollback", got, generationBefore)
-	}
+		if err := f.app.Save(broken); err != nil {
+			t.Fatalf("corrupt wrapped key: %v", err)
+		}
 
-	if got := f.sentinel(t); got != sentinelBefore {
-		t.Error("rollback did not restore the sentinel")
-	}
+		before := f.captureState(t)
 
-	if got := len(f.auditEvents(t, "master_key_rekeyed")); got != 0 {
-		t.Errorf("master_key_rekeyed events = %d, want 0 after rollback", got)
-	}
+		_, _, err := f.run(t,
+			"rekey",
+			"--old-key", f.oldText,
+			"--new-key", f.newText,
+			"--actor", testActor,
+		)
+		if err == nil {
+			t.Fatal("rekey with a corrupted wrapped key error = nil, want a failure")
+		}
+
+		f.assertStateUnchanged(t, before)
+
+		if got := f.wrapped(t, betaID); got != "corrupted-wrapped-key" {
+			t.Error("rollback did not restore the corrupted group's wrapped key")
+		}
+
+		if got := len(f.auditEvents(t, "master_key_rekeyed")); got != 0 {
+			t.Errorf("master_key_rekeyed events = %d, want 0 after rollback", got)
+		}
+	})
 }
 
 // TestRekeyAdvancesGeneration proves a successful rekey bumps the generation by
@@ -587,5 +646,89 @@ func TestRepairRefusesRetired(t *testing.T) {
 
 	if got := len(f.auditEvents(t, "group_key_repaired")); got != 0 {
 		t.Errorf("group_key_repaired events = %d, want 0", got)
+	}
+
+	if got := len(f.auditEvents(t, "master_key_rekeyed")); got != 0 {
+		t.Errorf("master_key_rekeyed events = %d, want 0 from a repair", got)
+	}
+}
+
+// TestRepairRefusesMissingWrappedKey proves repair fails closed when a group
+// row has no wrapped key, and writes neither repair nor rekey audit events.
+func TestRepairRefusesMissingWrappedKey(t *testing.T) {
+	f := newRekeyFixture(t, "alpha")
+	groupID := f.groupIDs["alpha"]
+
+	// The schema marks wrapped_key required, so only a direct row update can
+	// reach the defensive empty-key branch.
+	if _, err := f.app.DB().
+		NewQuery("UPDATE groups SET wrapped_key = '' WHERE id = {:id}").
+		Bind(dbx.Params{"id": groupID}).
+		Execute(); err != nil {
+		t.Fatalf("clear wrapped key: %v", err)
+	}
+
+	before := f.captureState(t)
+
+	_, _, err := f.run(t,
+		"rekey",
+		"--old-key", f.oldText,
+		"--new-key", f.newText,
+		"--group", groupID,
+		"--actor", testActor,
+	)
+	if !errors.Is(err, store.ErrGroupKeyMissing) {
+		t.Fatalf("repair without a wrapped key error = %v, want %v", err, store.ErrGroupKeyMissing)
+	}
+
+	f.assertStateUnchanged(t, before)
+
+	if got := len(f.auditEvents(t, "group_key_repaired")); got != 0 {
+		t.Errorf("group_key_repaired events = %d, want 0", got)
+	}
+
+	if got := len(f.auditEvents(t, "master_key_rekeyed")); got != 0 {
+		t.Errorf("master_key_rekeyed events = %d, want 0 from a repair", got)
+	}
+}
+
+// TestRepairRefusesUndecryptableKey proves repair fails closed when the target
+// wrapped key cannot be decrypted with the old master key.
+func TestRepairRefusesUndecryptableKey(t *testing.T) {
+	f := newRekeyFixture(t, "alpha")
+	groupID := f.groupIDs["alpha"]
+
+	broken := f.group(t, groupID)
+	broken.Set("wrapped_key", "corrupted-wrapped-key")
+
+	if err := f.app.Save(broken); err != nil {
+		t.Fatalf("corrupt wrapped key: %v", err)
+	}
+
+	before := f.captureState(t)
+
+	_, _, err := f.run(t,
+		"rekey",
+		"--old-key", f.oldText,
+		"--new-key", f.newText,
+		"--group", groupID,
+		"--actor", testActor,
+	)
+	if err == nil {
+		t.Fatal("repair of an undecryptable wrapped key error = nil, want a failure")
+	}
+
+	f.assertStateUnchanged(t, before)
+
+	if got := f.wrapped(t, groupID); got != "corrupted-wrapped-key" {
+		t.Error("repair changed an undecryptable wrapped key")
+	}
+
+	if got := len(f.auditEvents(t, "group_key_repaired")); got != 0 {
+		t.Errorf("group_key_repaired events = %d, want 0", got)
+	}
+
+	if got := len(f.auditEvents(t, "master_key_rekeyed")); got != 0 {
+		t.Errorf("master_key_rekeyed events = %d, want 0 from a repair", got)
 	}
 }

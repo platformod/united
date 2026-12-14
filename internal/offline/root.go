@@ -32,8 +32,8 @@ const (
 )
 
 // ErrNotImplemented reports that a command's prologue succeeded but its body
-// still needs an implementation. The rekey and cleanup bodies return it until
-// the re-encryption and reconciliation work lands.
+// still needs an implementation. Only verify with stored versions (until the
+// integrity scan lands) and cleanup return it.
 var ErrNotImplemented = errors.New("not implemented yet")
 
 // Deps carries the offline command dependencies. Config and Logger are
