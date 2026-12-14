@@ -139,6 +139,10 @@ sudo systemctl start united
 
 Snapshot `data.db`, `auxiliary.db`, and `storage/` at the same point in time. Copying `data.db` while the process is running can miss WAL content and leave state metadata newer than the state bytes. Test the restore into a disposable host, start it with the escrowed keys, and run the Terraform harness against it before you rely on the artifact.
 
+## Read the integrity scan results
+
+The daily integrity scan checks at most 100 active states per run and rotates through the rest. On a deployment with more than 100 active states, a `partial` outcome is expected during the daily rotation and does not by itself indicate corruption. A `missing` failure that coincides with a purge is benign: the purge removed the version between candidate selection and the file read.
+
 ## Expose the credential header through CORS
 
 Creating or rotating a Terraform credential returns the one-time secret in the `X-United-Credential` response header. A browser cannot read a non-safelisted response header unless the deployment's CORS configuration exposes it.
