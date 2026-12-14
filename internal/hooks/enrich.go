@@ -41,14 +41,14 @@ func registerEnrichHooks(app core.App) {
 	})
 }
 
-// enrichGroup hides the wrapped data key and the destructive-action intent flag
-// after the default enrichment.
+// enrichGroup hides the wrapped data key, the destructive-action intent flag,
+// and the internal pre-retirement status marker after the default enrichment.
 func enrichGroup(e *core.RecordEnrichEvent) error {
 	if err := e.Next(); err != nil {
 		return err
 	}
 
-	e.Record.Hide("wrapped_key", "confirm_destructive")
+	e.Record.Hide("wrapped_key", "confirm_destructive", "retirement_from_status")
 
 	return nil
 }

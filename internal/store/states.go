@@ -39,6 +39,10 @@ var ErrStateTombstoned = errors.New("state is tombstoned")
 // ErrStatePurged means the logical state has been permanently removed.
 var ErrStatePurged = errors.New("state is purged")
 
+// ErrStateNotTombstoned means a restore targeted a state that is still empty or
+// active. Only a tombstoned state can be restored.
+var ErrStateNotTombstoned = errors.New("state is not tombstoned")
+
 // ErrStateTooLarge means the plaintext body exceeds the configured state size.
 var ErrStateTooLarge = errors.New("state exceeds the maximum size")
 
@@ -49,10 +53,6 @@ var ErrEmptyStateDoc = errors.New("state document is empty")
 // ErrGroupUnavailable means the group is no longer active and cannot accept
 // writes even if the request authenticated before the change.
 var ErrGroupUnavailable = errors.New("group is unavailable")
-
-// auditStateTombstoned records a DELETE that moved a logical state to
-// tombstoned.
-const auditStateTombstoned = "state_tombstoned"
 
 // Version is the metadata of one stored state version.
 type Version struct {
@@ -176,6 +176,20 @@ func (s *Store) tombstone(app core.App, groupID, name, lockID string, actor Acto
 		return err
 	}
 
+	return s.applyTombstone(app, groupID, stateRecord, name, now, actor)
+}
+
+// applyTombstone supersedes the current version, marks the state tombstoned,
+// clears the lease, saves, and audits. Both the Terraform delete path and the
+// owner control plane share it, so their stored result is identical.
+func (s *Store) applyTombstone(
+	app core.App,
+	groupID string,
+	stateRecord *core.Record,
+	name string,
+	now time.Time,
+	actor Actor,
+) error {
 	if err := supersedeCurrentVersion(app, stateRecord, now); err != nil {
 		return err
 	}
@@ -191,16 +205,7 @@ func (s *Store) tombstone(app core.App, groupID, name, lockID string, actor Acto
 		return fmt.Errorf("store: save tombstoned state: %w", err)
 	}
 
-	return s.writeAudit(app, auditEvent{
-		Type:        auditStateTombstoned,
-		Actor:       actor,
-		SubjectType: "logical_state",
-		SubjectID:   stateRecord.Id,
-		GroupID:     groupID,
-		Details: map[string]any{
-			"state_name": name,
-		},
-	})
+	return s.writeAudit(app, auditStateTombstoned(actor, groupID, stateRecord.Id, name))
 }
 
 // checkTombstoneLock enforces the delete lock contract. A live lease requires
@@ -265,7 +270,7 @@ func (s *Store) readVersion(stateRecord *core.Record, versionID string) ([]byte,
 		return nil, Version{}, fmt.Errorf("store: find state group: %w", err)
 	}
 
-	body, err := s.decryptVersion(groupRecord, versionRecord)
+	body, err := s.decryptVersion(s.app, groupRecord, versionRecord)
 	if err != nil {
 		return nil, Version{}, err
 	}
@@ -275,14 +280,18 @@ func (s *Store) readVersion(stateRecord *core.Record, versionID string) ([]byte,
 
 // decryptVersion reads the encrypted file, decrypts it with the group data key,
 // and verifies the recorded length and SHA-256. Every failure is a fail-closed
-// integrity error that carries no bytes.
-func (s *Store) decryptVersion(groupRecord, versionRecord *core.Record) ([]byte, error) {
+// integrity error that carries no bytes. app must be the caller's transaction
+// app when decryptVersion runs inside one.
+func (s *Store) decryptVersion(
+	app core.App,
+	groupRecord, versionRecord *core.Record,
+) ([]byte, error) {
 	groupKey, err := crypto.UnwrapGroupKey(groupRecord.GetString("wrapped_key"), s.cfg.MasterKey)
 	if err != nil {
 		return nil, fmt.Errorf("%w: group key cannot be unwrapped", ErrStateIntegrity)
 	}
 
-	fsys, err := s.app.NewFilesystem()
+	fsys, err := app.NewFilesystem()
 	if err != nil {
 		return nil, fmt.Errorf("store: open filesystem: %w", err)
 	}

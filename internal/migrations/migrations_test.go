@@ -54,7 +54,7 @@ func TestMigrationSchema(t *testing.T) {
 	t.Run("retired_groups", func(t *testing.T) { assertRetiredGroupsSchema(t, app) })
 	t.Run("unique indexes", func(t *testing.T) { assertUniqueIndexes(t, app) })
 	t.Run("logical_states retention indexes", func(t *testing.T) { assertLogicalStatesRetentionIndexes(t, app) })
-	t.Run("domain collection rules are locked", func(t *testing.T) { assertDomainRulesLocked(t, app) })
+	t.Run("locked collections have no rules", func(t *testing.T) { assertLockedCollections(t, app) })
 	t.Run("users extension", func(t *testing.T) { assertUsersExtension(t, app) })
 }
 
@@ -83,6 +83,15 @@ func assertGroupsSchema(t *testing.T, app core.App) {
 
 	retirement := fieldOf[*core.DateField](t, groups, "retirement_requested_at")
 	assertFalse(t, "groups.retirement_requested_at required", retirement.Required)
+
+	retirementFrom := fieldOf[*core.SelectField](t, groups, "retirement_from_status")
+	assertFalse(t, "groups.retirement_from_status required", retirementFrom.Required)
+	assertEqual(
+		t,
+		"groups.retirement_from_status values",
+		retirementFrom.Values,
+		[]string{"active", "suspended"},
+	)
 
 	confirm := fieldOf[*core.BoolField](t, groups, "confirm_destructive")
 	assertFalse(t, "groups.confirm_destructive hidden", confirm.Hidden)
@@ -353,16 +362,12 @@ func assertLogicalStatesRetentionIndexes(t *testing.T, app core.App) {
 	assertIndex(t, states, "idx_logical_states_lock_expires_at", false, "lock_expires_at")
 }
 
-func assertDomainRulesLocked(t *testing.T, app core.App) {
+func assertLockedCollections(t *testing.T, app core.App) {
 	t.Helper()
 
+	// The scoped domain rules are asserted in rules_test.go; these operator-only
+	// collections must stay unreachable from /api.
 	for _, name := range []string{
-		"groups",
-		"group_memberships",
-		"group_invitations",
-		"terraform_credentials",
-		"logical_states",
-		"state_versions",
 		"audit_events",
 		"system_settings",
 		"retired_groups",
@@ -389,9 +394,9 @@ func assertUsersExtension(t *testing.T, app core.App) {
 	assertRule(t, "users.authRule", users.AuthRule, "verified = true && disabled != true")
 	assertRule(t, "users.listRule", users.ListRule, "id = @request.auth.id")
 	assertRule(t, "users.viewRule", users.ViewRule, "id = @request.auth.id")
-	assertNilRule(t, "users.createRule", users.CreateRule)
-	assertNilRule(t, "users.updateRule", users.UpdateRule)
-	assertNilRule(t, "users.deleteRule", users.DeleteRule)
+	assertRule(t, "users.createRule", users.CreateRule, "")
+	assertRule(t, "users.updateRule", users.UpdateRule, "id = @request.auth.id")
+	assertRule(t, "users.deleteRule", users.DeleteRule, "id = @request.auth.id")
 }
 
 func TestMigrationDownRestoresUsers(t *testing.T) {
@@ -401,13 +406,15 @@ func TestMigrationDownRestoresUsers(t *testing.T) {
 	}
 	defer app.Cleanup()
 
-	reverted, err := core.NewMigrationsRunner(app, core.AppMigrations).Down(1)
+	reverted, err := core.NewMigrationsRunner(app, core.AppMigrations).Down(2)
 	if err != nil {
-		t.Fatalf("Down(1) error = %v", err)
+		t.Fatalf("Down(2) error = %v", err)
 	}
 
-	if !slices.Contains(reverted, "202611210001_schema.go") {
-		t.Fatalf("Down(1) reverted %q, want 202611210001_schema.go", reverted)
+	for _, name := range []string{"202611210001_schema.go", "202611210002_rules.go"} {
+		if !slices.Contains(reverted, name) {
+			t.Fatalf("Down(2) reverted %q, want %s", reverted, name)
+		}
 	}
 
 	users := collectionOf(t, app, "users")

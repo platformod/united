@@ -55,6 +55,9 @@ type Store struct {
 	// testAfterVersionSave runs after a version save and before the publishing
 	// transaction commits. Only export_test.go sets it.
 	testAfterVersionSave func()
+	// credentialGuards holds one non-blocking guard per credential so two
+	// mutations of the same credential never interleave.
+	credentialGuards credentialGuardSet
 }
 
 // New returns a Store bound to app. A nil logger disables store logging, and a

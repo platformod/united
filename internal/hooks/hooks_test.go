@@ -44,6 +44,7 @@ type fixture struct {
 	st        *store.Store
 	group     store.Group
 	user      *core.Record
+	userToken string
 	superuser *core.Record
 	token     string
 }
@@ -56,11 +57,11 @@ func newFixture(t *testing.T) *fixture {
 	app, deps := integration.NewApp(t)
 
 	seedSentinel(t, app, deps.Config)
-	hooks.Register(app)
 
 	user := createUser(t, app, fixtureOwnerEmail, fixtureOwnerPass)
 
 	st := store.New(app, deps.Config, deps.Logger, nil)
+	hooks.Register(app, st, deps.Logger)
 
 	group, _, err := st.CreateGroup(context.Background(), store.Actor{
 		Type:      "user",
@@ -78,12 +79,18 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("build superuser token: %v", err)
 	}
 
+	userToken, err := user.NewAuthToken()
+	if err != nil {
+		t.Fatalf("build user token: %v", err)
+	}
+
 	return &fixture{
 		app:       app,
 		deps:      deps,
 		st:        st,
 		group:     group,
 		user:      user,
+		userToken: userToken,
 		superuser: superuser,
 		token:     token,
 	}
@@ -178,6 +185,11 @@ func runScenario(t *testing.T, f *fixture, scenario pbtests.ApiScenario) *http.R
 // authHeaders returns the raw bearer token header PocketBase reads.
 func authHeaders(f *fixture) map[string]string {
 	return map[string]string{"Authorization": f.token}
+}
+
+// userAuthHeaders returns the raw auth token header for the fixture user.
+func userAuthHeaders(f *fixture) map[string]string {
+	return map[string]string{"Authorization": f.userToken}
 }
 
 // publish writes one state through the real store.
@@ -828,8 +840,9 @@ func TestEnrichHidesFileFields(t *testing.T) {
 }
 
 // TestHookChainCallsNext proves a successful API update runs the full framework
-// chain: the request, validate, model, and enrich hooks all fire. No hook in
-// this task is terminal; the pre-existing file-download guard is the only
+// chain: the request, validate, model, and enrich hooks all fire. The body is a
+// no-op because every logical-state field is immutable through the API; no hook
+// in this task is terminal, and the pre-existing file-download guard is the only
 // deliberate replacement and is asserted in httpapi/download_test.go.
 func TestHookChainCallsNext(t *testing.T) {
 	f := newFixture(t)
@@ -842,10 +855,10 @@ func TestHookChainCallsNext(t *testing.T) {
 		Method:         http.MethodPatch,
 		URL:            "/api/collections/logical_states/records/" + record.Id,
 		Headers:        authHeaders(f),
-		Body:           strings.NewReader(`{"name":"prod-renamed"}`),
+		Body:           strings.NewReader(`{}`),
 		ExpectedStatus: http.StatusOK,
 		ExpectedContent: []string{
-			`"name":"prod-renamed"`,
+			`"name":"` + fixtureStateName + `"`,
 		},
 		ExpectedEvents: map[string]int{
 			"*":                          0,
@@ -905,8 +918,10 @@ func TestDirectStatePatchRejected(t *testing.T) {
 		field string
 		value string
 	}{
+		// A submitted status is the owner administration intent handled by
+		// Task 3.6 and covered by TestStateAdmin*. Every other lifecycle and
+		// lock field stays unreachable through the generic REST route.
 		{name: "current_version", field: "current_version", value: `""`},
-		{name: "status", field: "status", value: `"tombstoned"`},
 		{name: "tombstoned_at", field: "tombstoned_at", value: `"2026-12-13 00:00:00.000Z"`},
 		{name: "purged_at", field: "purged_at", value: `"2026-12-13 00:00:00.000Z"`},
 		{name: "lock_id", field: "lock_id", value: `"forged-lock"`},

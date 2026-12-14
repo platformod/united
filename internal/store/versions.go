@@ -22,10 +22,6 @@ const (
 	// stateVersionFileName is the stored name of every encrypted envelope.
 	// Each version has its own record directory, so the name cannot collide.
 	stateVersionFileName = "state.json"
-	// auditLogicalStateCreated records the first write to a new lineage.
-	auditLogicalStateCreated = "logical_state_created"
-	// auditStateVersionPublished records a write that supersedes a version.
-	auditStateVersionPublished = "state_version_published"
 )
 
 // Publish encrypts and stores body as the named state's new current version. It
@@ -113,22 +109,12 @@ func (s *Store) publish(
 		return Version{}, err
 	}
 
-	eventType := auditStateVersionPublished
+	event := auditStateVersionPublished(actor, groupID, stateRecord.Id, versionRecord.Id, plaintextBytes)
 	if created {
-		eventType = auditLogicalStateCreated
+		event = auditLogicalStateCreated(actor, groupID, stateRecord.Id, versionRecord.Id, plaintextBytes)
 	}
 
-	if err := s.writeAudit(app, auditEvent{
-		Type:        eventType,
-		Actor:       actor,
-		SubjectType: "logical_state",
-		SubjectID:   stateRecord.Id,
-		GroupID:     groupID,
-		Details: map[string]any{
-			"version_id":      versionRecord.Id,
-			"plaintext_bytes": plaintextBytes,
-		},
-	}); err != nil {
+	if err := s.writeAudit(app, event); err != nil {
 		return Version{}, err
 	}
 

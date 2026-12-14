@@ -1229,9 +1229,11 @@ Expected: FAIL because all rules are still `nil`.
 Set the rules to the expressions in the table below. Define two constants and substitute the group reference per collection:
 
 ```text
-member(G) = @collection.group_memberships:m.user = @request.auth.id && @collection.group_memberships:m.group = G
-owner(G)  = @collection.group_memberships:o.user = @request.auth.id && @collection.group_memberships:o.group = G && @collection.group_memberships:o.role = "owner"
+member(G) = @collection.group_memberships:m.user ?= @request.auth.id && @collection.group_memberships:m.group ?= G
+owner(G)  = @collection.group_memberships:o.user ?= @request.auth.id && @collection.group_memberships:o.group ?= G && @collection.group_memberships:o.role ?= "owner"
 ```
+
+`?=` is required because it keeps all `@collection` conditions on the same joined membership row, whereas `=` becomes table-wide universal quantification.
 
 `G` is `id` for `groups`, `group` for `group_memberships`, `group_invitations`, `terraform_credentials`, and `logical_states`, and `logical_state.group` for `state_versions`.
 
@@ -1253,6 +1255,8 @@ Rules are not the whole boundary. The request hooks narrow them:
 - `logical_states.updateRule` lets an owner reach the record, but Task 2.7's `OnRecordUpdateRequest` rejects anything outside the tombstone and restore transitions.
 - `users.createRule` stays `nil` in Task 1.8 and opens in Task 3.9, after SMTP and the edge rate limit exist. The self-update allowlist is `name`, `email`, `password`, and `disabled=true`. Everything else is rejected.
 - `groups.createRule` allows any authenticated user to create a group. This is an internal tool, and the edge rate limit is the abuse control.
+
+For v0.2 the table above is the whole visibility boundary. Issue #409/#416 describe broader member visibility than these rules (members listing others' pending invitations, members viewing credential metadata, roster display names, and owner-editable display names); those features are deferred and the narrower rules win (ledger ruling R34). Retention reductions audit `{from,to}` and do not require `confirm_destructive` in v0.2 because there is no warning UI (ledger ruling R33).
 
 Add the expressions as constants and test them with the real query engine. If `state_versions` cannot resolve `logical_state.group` in the rule engine, add a denormalized `group` relation to `state_versions`. Set it in the store on create and index it. Do not widen the rule.
 
