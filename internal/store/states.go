@@ -50,6 +50,112 @@ type IntegrityCandidate struct {
 	VersionID string
 }
 
+// Integrity failure classes reported by VerifyAllVersions. A check that
+// succeeds has an empty class.
+const (
+	IntegrityClassMissing    = "missing"
+	IntegrityClassUnreadable = "unreadable"
+	IntegrityClassDecrypt    = "decrypt"
+	IntegrityClassLength     = "length"
+	IntegrityClassDigest     = "digest"
+)
+
+// VersionCheck is one version's full-history verification result. Class is
+// empty when the version decrypted and matched its recorded length and digest;
+// otherwise it names the failure without exposing bytes, ciphertext, keys, or
+// digests.
+type VersionCheck struct {
+	VersionID string
+	StateID   string
+	GroupID   string
+	Class     string
+}
+
+// verifyPageSize bounds how many state_versions rows VerifyAllVersions holds at
+// once. The check never mutates a row or file.
+const verifyPageSize = 500
+
+// VerifyAllVersions reads, decrypts, and verifies every stored state version:
+// current, non-current, tombstoned, and retained history. A version whose
+// logical state or group is missing is itself a failure. It changes no metadata
+// and no file.
+func (s *Store) VerifyAllVersions(ctx context.Context) ([]VersionCheck, error) {
+	checks := []VersionCheck{}
+
+	for offset := 0; ; {
+		if err := ctx.Err(); err != nil {
+			return checks, err
+		}
+
+		records, err := s.app.FindRecordsByFilter("state_versions", "", "id", verifyPageSize, offset)
+		if err != nil {
+			return nil, fmt.Errorf("store: list state versions: %w", err)
+		}
+
+		for _, record := range records {
+			checks = append(checks, s.verifyVersion(record))
+		}
+
+		if len(records) < verifyPageSize {
+			return checks, nil
+		}
+
+		offset += len(records)
+	}
+}
+
+// verifyVersion loads one version's logical state and group, then decrypts and
+// checks the stored file. A missing state or group is a missing-class failure,
+// not a skipped row.
+func (s *Store) verifyVersion(versionRecord *core.Record) VersionCheck {
+	check := VersionCheck{
+		VersionID: versionRecord.Id,
+		StateID:   versionRecord.GetString("logical_state"),
+	}
+
+	stateRecord, err := s.app.FindRecordById("logical_states", check.StateID)
+	if err != nil {
+		check.Class = IntegrityClassMissing
+
+		return check
+	}
+
+	check.GroupID = stateRecord.GetString("group")
+
+	groupRecord, err := s.app.FindRecordById("groups", check.GroupID)
+	if err != nil {
+		check.Class = IntegrityClassMissing
+
+		return check
+	}
+
+	if _, err := s.decryptVersion(s.app, groupRecord, versionRecord); err != nil {
+		check.Class = IntegrityClass(err)
+	}
+
+	return check
+}
+
+// IntegrityClass maps an integrity error to its public failure class. Anything
+// unrecognized means a missing record, group, or file.
+func IntegrityClass(err error) string {
+	switch {
+	case errors.Is(err, ErrStateIntegrityFileMissing):
+		return IntegrityClassMissing
+	case errors.Is(err, ErrStateIntegrityFileUnreadable):
+		return IntegrityClassUnreadable
+	case errors.Is(err, ErrStateIntegrityDecrypt),
+		errors.Is(err, ErrStateIntegrityGroupKey):
+		return IntegrityClassDecrypt
+	case errors.Is(err, ErrStateIntegrityLength):
+		return IntegrityClassLength
+	case errors.Is(err, ErrStateIntegrityDigest):
+		return IntegrityClassDigest
+	default:
+		return IntegrityClassMissing
+	}
+}
+
 // IntegrityCandidates returns one page of active logical states that have a
 // current version, oldest first. A state without a current version, a
 // tombstoned state, and a purged state are never candidates.

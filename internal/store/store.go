@@ -49,8 +49,8 @@ type Store struct {
 	logger *slog.Logger
 	clock  state.Clock
 
-	// failNextAudit makes the next audit write fail. Only export_test.go sets
-	// it so rollback tests can inject one failure.
+	// failNextAudit makes the next audit write fail. Only TestFailNextAudit
+	// sets it so rollback tests can inject one failure.
 	failNextAudit bool
 	// testAfterVersionSave runs after a version save and before the publishing
 	// transaction commits. Only export_test.go sets it.

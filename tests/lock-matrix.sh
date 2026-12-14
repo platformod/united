@@ -4,7 +4,8 @@
 # Lock and method contract matrix. It drives the running server with curl using
 # only the seeded Terraform credential and state names. The superuser API is
 # used for one read-only query: lock_expires_at, which proves a same-ID replay
-# neither changes the payload nor extends the lease.
+# neither changes the payload nor extends the lease. When the superuser
+# credential is absent, only that expiry assertion is skipped, with a log line.
 
 set -euo pipefail
 
@@ -15,8 +16,13 @@ SIZE_STATE_NAME="${SIZE_LIMIT_STATE:-size-limit}"
 
 : "${TF_HTTP_USERNAME:?TF_HTTP_USERNAME is required}"
 : "${TF_HTTP_PASSWORD:?TF_HTTP_PASSWORD is required}"
-: "${MATRIX_SUPERUSER_EMAIL:?MATRIX_SUPERUSER_EMAIL is required}"
-: "${MATRIX_SUPERUSER_PASSWORD:?MATRIX_SUPERUSER_PASSWORD is required}"
+
+# The expiry assertion needs a superuser. An external server without one still
+# runs every other check.
+SUPERUSER_CHECK=1
+if [ -z "${MATRIX_SUPERUSER_EMAIL:-}" ] || [ -z "${MATRIX_SUPERUSER_PASSWORD:-}" ]; then
+	SUPERUSER_CHECK=0
+fi
 
 STATE_URL="$BASE_URL/state/$GROUP_ID/$STATE_NAME"
 SIZE_URL="$BASE_URL/state/$GROUP_ID/$SIZE_STATE_NAME"
@@ -96,9 +102,11 @@ OTHER_LOCK_ID="matrix-other-id"
 acquire "$MATRIX_LOCK_ID" "operation" "" "$TMP_DIR/payload-1.json"
 pass "acquire returns 200"
 
-superuser="$(superuser_token)"
-expiry_before="$(lock_expiry "$superuser")"
-[ -n "$expiry_before" ] || fail "superuser API returned an empty lock_expires_at"
+if [ "$SUPERUSER_CHECK" -eq 1 ]; then
+	superuser="$(superuser_token)"
+	expiry_before="$(lock_expiry "$superuser")"
+	[ -n "$expiry_before" ] || fail "superuser API returned an empty lock_expires_at"
+fi
 
 # 2. A same-ID replay succeeds and changes neither payload nor expiry. The
 # replay deliberately carries different content so a stored-payload change would
@@ -107,10 +115,14 @@ lock_payload "$MATRIX_LOCK_ID" "operation" "replayed" "$TMP_DIR/payload-replay.j
 replay_status="$(request LOCK "$STATE_URL" "$TMP_DIR/payload-replay.json" "$TMP_DIR/replay.body")"
 expect_status 200 "$replay_status" "same-ID LOCK replay"
 
-expiry_after="$(lock_expiry "$superuser")"
-[ "$expiry_before" = "$expiry_after" ] ||
-	fail "same-ID replay changed lock_expires_at ($expiry_before -> $expiry_after)"
-pass "same-ID replay returns 200 with an unchanged expiry"
+if [ "$SUPERUSER_CHECK" -eq 1 ]; then
+	expiry_after="$(lock_expiry "$superuser")"
+	[ "$expiry_before" = "$expiry_after" ] ||
+		fail "same-ID replay changed lock_expires_at ($expiry_before -> $expiry_after)"
+	pass "same-ID replay returns 200 with an unchanged expiry"
+else
+	printf 'skip: same-ID replay expiry assertion (no MATRIX_SUPERUSER_EMAIL/MATRIX_SUPERUSER_PASSWORD)\n'
+fi
 
 # 3. A different live ID is contended with the exact stored payload. The stored
 # payload must still be the first one, not the replay body.

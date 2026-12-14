@@ -69,6 +69,29 @@ type orphanScanResult struct {
 	interrupted bool
 }
 
+// OrphanSummary reports one reconciliation run's counters. The offline forced
+// cleanup prints it; the cron callback discards it.
+type OrphanSummary struct {
+	Listed     int
+	Candidates int
+	Deleted    int
+	Skipped    int
+	Failed     int
+	Braked     bool
+}
+
+// summary converts the internal counters into the public result.
+func (r orphanScanResult) summary() OrphanSummary {
+	return OrphanSummary{
+		Listed:     r.listed,
+		Candidates: r.candidates,
+		Deleted:    r.deleted,
+		Skipped:    r.skipped,
+		Failed:     r.failed,
+		Braked:     r.braked,
+	}
+}
+
 // outcome classifies the run from its counters and brake state.
 func (r orphanScanResult) outcome() string {
 	switch {
@@ -86,14 +109,22 @@ func (r orphanScanResult) outcome() string {
 // RunOrphanReconciliation scans the state_versions storage prefix for objects
 // that no version record references and deletes those older than the fixed age
 // guard. A non-forced run brakes before deleting when the candidate set exceeds
-// max(orphanBrakeMin, orphanBrakePercent of listed). Only the offline forced
-// cleanup passes force=true.
+// max(orphanBrakeMin, orphanBrakePercent of listed). The cron callback delegates
+// here and discards the summary.
 func RunOrphanReconciliation(ctx context.Context, deps Deps, force bool) {
+	_, _ = RunOrphanReconciliationOnce(ctx, deps, force)
+}
+
+// RunOrphanReconciliationOnce runs one reconciliation pass and returns its
+// counters. Only the offline forced cleanup passes force=true; it reuses this
+// path with the brake disabled. A refused single-flight run returns a zero
+// summary without an error.
+func RunOrphanReconciliationOnce(ctx context.Context, deps Deps, force bool) (OrphanSummary, error) {
 	guard := guardsFor(deps).orphan
 
 	release, ok := guard.Try()
 	if !ok {
-		return
+		return OrphanSummary{}, nil
 	}
 
 	defer release()
@@ -113,11 +144,11 @@ func RunOrphanReconciliation(ctx context.Context, deps Deps, force bool) {
 			slog.String("job", orphanReconciliationID),
 		)
 
-		return
+		return OrphanSummary{}, errors.New("jobs: orphan reconciliation: app dependency is missing")
 	}
 
 	start := time.Now()
-	result, threshold := scanOrphans(ctx, deps.App, deps.Clock, logger, force)
+	result, threshold, err := scanOrphans(ctx, deps.App, deps.Clock, logger, force)
 
 	if result.braked {
 		emitOrphanBrake(ctx, logger, result, threshold)
@@ -131,25 +162,27 @@ func RunOrphanReconciliation(ctx context.Context, deps Deps, force bool) {
 		slog.Int("united.count.failed", result.failed),
 		slog.Int64("united.duration_ms", time.Since(start).Milliseconds()),
 	)
+
+	return result.summary(), err
 }
 
 // scanOrphans lists the collection prefix, builds the committed-key set, and
-// deletes eligible candidates. It returns the run's counters and the brake
-// threshold it applied.
+// deletes eligible candidates. It returns the run's counters, the brake
+// threshold it applied, and a fatal scan error.
 func scanOrphans(
 	ctx context.Context,
 	app core.App,
 	clock state.Clock,
 	logger *slog.Logger,
 	force bool,
-) (orphanScanResult, int) {
+) (orphanScanResult, int, error) {
 	result := orphanScanResult{}
 
 	fsys, prefix, err := openStateVersionsFilesystem(app)
 	if err != nil {
 		result.failed = 1
 
-		return result, 0
+		return result, 0, err
 	}
 
 	defer func() { _ = fsys.Close() }()
@@ -158,7 +191,7 @@ func scanOrphans(
 	if err != nil {
 		result.failed = 1
 
-		return result, 0
+		return result, 0, err
 	}
 
 	result.listed = len(objects)
@@ -167,7 +200,7 @@ func scanOrphans(
 	if err != nil {
 		result.failed = 1
 
-		return result, 0
+		return result, 0, err
 	}
 
 	if orphanAfterCommittedSet != nil {
@@ -181,14 +214,14 @@ func scanOrphans(
 	if !force && result.candidates > threshold {
 		result.braked = true
 
-		return result, threshold
+		return result, threshold, nil
 	}
 
 	result.deleted, result.failed, result.skipped, result.interrupted = deleteOrphans(
 		ctx, app, fsys, prefix, candidates, logger,
 	)
 
-	return result, threshold
+	return result, threshold, nil
 }
 
 // openStateVersionsFilesystem opens one filesystem handle for the run and

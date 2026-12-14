@@ -29,7 +29,7 @@ const (
 	devSeedEnvValue = "true"
 	// devSeedEmail identifies the operator user that owns the seeded group.
 	devSeedEmail = "dev@united.local"
-	// devSeedGroup is the fixed group name the harness targets.
+	// devSeedGroup is the default group name the harness targets.
 	devSeedGroup = "dev"
 	// devSeedPasswordBytes is the random password stored on the operator user.
 	// The user never signs in; the value is not printed.
@@ -40,21 +40,28 @@ const (
 // DEV=true, applies migrations, runs the startup key gate, and creates one group
 // with its owner membership and Terraform credential.
 func newDevSeedCommand(app *pocketbase.PocketBase) *cobra.Command {
-	return &cobra.Command{
+	var group string
+
+	cmd := &cobra.Command{
 		Use:          "dev-seed",
 		Short:        "Create a development group and Terraform credential",
 		Hidden:       true,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runDevSeed(cmd.Context(), cmd.OutOrStdout(), app)
+			return runDevSeed(cmd.Context(), cmd.OutOrStdout(), app, group)
 		},
 	}
+
+	cmd.Flags().StringVar(&group, "group", devSeedGroup,
+		"group name to create (defaults to "+devSeedGroup+")")
+
+	return cmd
 }
 
 // runDevSeed performs the seed. It prints only the group ID and the one-time
 // credential; the master key, PB encryption key, wrapped key, and password hash
 // never leave the process.
-func runDevSeed(ctx context.Context, out io.Writer, app *pocketbase.PocketBase) error {
+func runDevSeed(ctx context.Context, out io.Writer, app *pocketbase.PocketBase, groupName string) error {
 	if os.Getenv(devSeedEnv) != devSeedEnvValue {
 		return fmt.Errorf("dev-seed requires %s=%s", devSeedEnv, devSeedEnvValue)
 	}
@@ -80,7 +87,7 @@ func runDevSeed(ctx context.Context, out io.Writer, app *pocketbase.PocketBase) 
 	group, password, err := store.New(app, cfg, nil, nil).CreateGroup(
 		ctx,
 		store.Actor{Type: "user", ID: user.Id},
-		devSeedGroup,
+		groupName,
 	)
 	if err != nil {
 		return fmt.Errorf("dev-seed: %w", err)
