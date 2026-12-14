@@ -983,3 +983,96 @@ func TestGroupLifecycleAuditFailuresRollBack(t *testing.T) {
 		}
 	})
 }
+
+// TestRetentionAndLeaseStatusGate proves #416: an owner may change retention and
+// lease settings while a group is active or pending retirement, but a suspended
+// group accepts only a superuser.
+//
+//nolint:cyclop,funlen,gocognit // The three status subtests read as one permission table.
+func TestRetentionAndLeaseStatusGate(t *testing.T) {
+	t.Run("owner allowed while active", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		ctx := context.Background()
+
+		if err := f.store.SetRetentionDays(ctx, lifecycleOwnerActor(f), f.group.ID, 12); err != nil {
+			t.Fatalf("active owner SetRetentionDays() error = %v", err)
+		}
+
+		if err := f.store.SetLeaseOverride(ctx, lifecycleOwnerActor(f), f.group.ID, "10m"); err != nil {
+			t.Fatalf("active owner SetLeaseOverride() error = %v", err)
+		}
+	})
+
+	t.Run("owner allowed while pending retirement", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		ctx := context.Background()
+
+		if err := f.store.RequestRetirement(ctx, lifecycleOwnerActor(f), f.group.ID, true); err != nil {
+			t.Fatalf("RequestRetirement() error = %v", err)
+		}
+
+		if err := f.store.SetRetentionDays(ctx, lifecycleOwnerActor(f), f.group.ID, 12); err != nil {
+			t.Fatalf("pending owner SetRetentionDays() error = %v", err)
+		}
+
+		if err := f.store.SetLeaseOverride(ctx, lifecycleOwnerActor(f), f.group.ID, "10m"); err != nil {
+			t.Fatalf("pending owner SetLeaseOverride() error = %v", err)
+		}
+	})
+
+	t.Run("owner denied while suspended", func(t *testing.T) {
+		f := newLifecycleFixture(t)
+		ctx := context.Background()
+
+		if err := f.store.SuspendGroup(ctx, lifecycleSuperuserActor(), f.group.ID); err != nil {
+			t.Fatalf("SuspendGroup() error = %v", err)
+		}
+
+		if err := f.store.SetRetentionDays(ctx, lifecycleOwnerActor(f), f.group.ID, 12); !errors.Is(err, store.ErrForbidden) {
+			t.Errorf("suspended owner SetRetentionDays() error = %v, want %v", err, store.ErrForbidden)
+		}
+
+		if err := f.store.SetLeaseOverride(
+			ctx,
+			lifecycleOwnerActor(f),
+			f.group.ID,
+			"10m",
+		); !errors.Is(err, store.ErrForbidden) {
+			t.Errorf("suspended owner SetLeaseOverride() error = %v, want %v", err, store.ErrForbidden)
+		}
+
+		group := lifecycleGroup(t, f, f.group.ID)
+		if got := group.GetInt("retention_days"); got != 30 {
+			t.Errorf("retention_days = %d after denied changes, want 30", got)
+		}
+
+		if got := group.GetString("lock_lease_duration"); got != "" {
+			t.Errorf("lock_lease_duration = %q after denied changes, want empty", got)
+		}
+
+		if got := len(lifecycleAudits(t, f, f.group.ID, "group_retention_changed")); got != 0 {
+			t.Errorf("group_retention_changed events = %d, want 0 for a denied change", got)
+		}
+
+		if got := len(lifecycleAudits(t, f, f.group.ID, "group_lease_override_changed")); got != 0 {
+			t.Errorf("group_lease_override_changed events = %d, want 0 for a denied change", got)
+		}
+
+		if err := f.store.SetRetentionDays(ctx, lifecycleSuperuserActor(), f.group.ID, 20); err != nil {
+			t.Errorf("suspended superuser SetRetentionDays() error = %v", err)
+		}
+
+		if err := f.store.SetLeaseOverride(ctx, lifecycleSuperuserActor(), f.group.ID, "12m"); err != nil {
+			t.Errorf("suspended superuser SetLeaseOverride() error = %v", err)
+		}
+
+		group = lifecycleGroup(t, f, f.group.ID)
+		if got := group.GetInt("retention_days"); got != 20 {
+			t.Errorf("retention_days = %d, want 20 after a superuser change", got)
+		}
+
+		if got := group.GetString("lock_lease_duration"); got != "12m" {
+			t.Errorf("lock_lease_duration = %q, want 12m after a superuser change", got)
+		}
+	})
+}

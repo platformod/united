@@ -294,9 +294,10 @@ func retirementEligible(requestedAt *time.Time, retentionDays int, now time.Time
 	return !now.Before(requestedAt.AddDate(0, 0, retentionDays))
 }
 
-// SetRetentionDays changes the group's retirement recovery period. The actor
-// must be an owner; a superuser is trusted. The change and its audit event share
-// one transaction, and a same-value request is a no-op.
+// SetRetentionDays changes the group's retirement recovery period. An owner may
+// change it while the group is active or pending retirement; a suspended group
+// is superuser-only (#416). A superuser is trusted at any status. The change and
+// its audit event share one transaction, and a same-value request is a no-op.
 func (s *Store) SetRetentionDays(ctx context.Context, actor Actor, groupID string, days int) error {
 	if days < retentionDaysMinimum || days > retentionDaysMaximum {
 		return fmt.Errorf("store: set retention: %w", ErrInvalidRetention)
@@ -308,7 +309,7 @@ func (s *Store) SetRetentionDays(ctx context.Context, actor Actor, groupID strin
 			return err
 		}
 
-		if err := ensureOwner(txApp, groupID, actor); err != nil {
+		if err := authorizeAdministration(txApp, actor, groupID, group.GetString("status")); err != nil {
 			return err
 		}
 
@@ -338,7 +339,9 @@ func (s *Store) SetRetentionDays(ctx context.Context, actor Actor, groupID strin
 
 // SetLeaseOverride changes the group's lock lease override. An empty value
 // clears the override so the configured default applies; otherwise the value
-// must be a Go duration between 5m and 24h. Existing leases keep their expiry.
+// must be a Go duration between 5m and 24h. An owner may change it while the
+// group is active or pending retirement; a suspended group is superuser-only
+// (#416). Existing leases keep their expiry.
 func (s *Store) SetLeaseOverride(ctx context.Context, actor Actor, groupID, duration string) error {
 	if err := validateLeaseOverride(duration); err != nil {
 		return err
@@ -350,7 +353,7 @@ func (s *Store) SetLeaseOverride(ctx context.Context, actor Actor, groupID, dura
 			return err
 		}
 
-		if err := ensureOwner(txApp, groupID, actor); err != nil {
+		if err := authorizeAdministration(txApp, actor, groupID, group.GetString("status")); err != nil {
 			return err
 		}
 
@@ -376,6 +379,22 @@ func (s *Store) SetLeaseOverride(ctx context.Context, actor Actor, groupID, dura
 	}
 
 	return nil
+}
+
+// authorizeAdministration applies the retention and lease actor rule. A
+// superuser is trusted at any group status. Otherwise the actor must be an owner
+// and the group must be active or pending retirement; a suspended group accepts
+// only a superuser (#416).
+func authorizeAdministration(app core.App, actor Actor, groupID, status string) error {
+	if actor.Type == "superuser" {
+		return nil
+	}
+
+	if status == groupStatusSuspended {
+		return ErrForbidden
+	}
+
+	return ensureOwner(app, groupID, actor)
 }
 
 // validateLeaseOverride accepts empty or a duration in the 5m-24h range.
