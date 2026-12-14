@@ -587,3 +587,35 @@ func auditStateRestored(actor Actor, groupID, stateID, name string) auditEvent {
 		Details:     map[string]any{"state_name": name},
 	}
 }
+
+// auditStateRestorationTargetRemoved returns the permanent event written when
+// retention removes the version a tombstoned state pointed at for restoration.
+func auditStateRestorationTargetRemoved(
+	actor Actor,
+	groupID, stateID, name, versionID string,
+) auditEvent {
+	return auditEvent{
+		Type:        "state_restoration_target_removed",
+		Actor:       actor,
+		SubjectType: "logical_state",
+		SubjectID:   stateID,
+		GroupID:     groupID,
+		Details: map[string]any{
+			"state_name": name,
+			"version_id": versionID,
+		},
+	}
+}
+
+// auditGroupPurged returns the terminal group_purged event. The credential
+// username stays reserved by the retired_groups marker.
+func auditGroupPurged(actor Actor, groupID, credentialUsername string) auditEvent {
+	return auditEvent{
+		Type:        "group_purged",
+		Actor:       actor,
+		SubjectType: "group",
+		SubjectID:   groupID,
+		GroupID:     groupID,
+		Details:     map[string]any{"credential_username": credentialUsername},
+	}
+}

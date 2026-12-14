@@ -11,9 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/pocketbase/core"
 	pbtests "github.com/pocketbase/pocketbase/tests"
 
 	"github.com/platformod/united/internal/config"
+	"github.com/platformod/united/internal/hooks"
+	"github.com/platformod/united/internal/state"
+	"github.com/platformod/united/internal/store"
 	"github.com/platformod/united/internal/wire"
 )
 
@@ -66,6 +70,16 @@ func NewApp(t *testing.T) (*pbtests.TestApp, *wire.Deps) {
 	}
 
 	return app, deps
+}
+
+// NewHookedStore returns a store bound to app and registers United's hooks, so
+// a test exercises the same record validators as serve. NewApp registers only
+// the OnServe callback, which a test app never triggers.
+func NewHookedStore(app core.App, deps *wire.Deps, clock state.Clock) *store.Store {
+	st := store.New(app, deps.Config, deps.Logger, clock)
+	hooks.Register(app, st, deps.Logger)
+
+	return st
 }
 
 // testMasterKey returns 32 deterministic bytes for the master key.

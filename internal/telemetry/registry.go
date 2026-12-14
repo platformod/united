@@ -555,18 +555,21 @@ func seedEvents() []EventSpec {
 			Name:  "united.orphan_scan.run",
 			Level: slog.LevelInfo,
 			OutcomeLevels: map[string]slog.Level{
-				"braked": slog.LevelError,
-				"failed": slog.LevelError,
+				"partial": slog.LevelWarn,
+				"braked":  slog.LevelError,
+				"failed":  slog.LevelError,
 			},
-			Outcomes: []string{"success", "braked", "failed"},
+			Outcomes: []string{"success", "partial", "braked", "failed"},
 			Attributes: []string{
 				"united.count.listed",
 				"united.count.candidates",
 				"united.count.deleted",
+				"united.count.skipped",
 				"united.count.failed",
 				"united.duration_ms",
 			},
-			Description: "An orphan scan finished. Success is INFO; a reconciliation brake or an internal failure is ERROR.",
+			Description: "An orphan scan finished. Success is INFO; an interrupted run is WARN; " +
+				"a reconciliation brake or an internal failure is ERROR.",
 		},
 		{
 			Name:     "united.orphan_scan.brake",
@@ -600,6 +603,7 @@ func seedEvents() []EventSpec {
 			Attributes: []string{
 				"united.count.checked",
 				"united.count.failed",
+				"united.count.remaining",
 				"united.duration_ms",
 			},
 			Description: "A state integrity scan finished. Success is INFO; a partial or failed scan is ERROR.",

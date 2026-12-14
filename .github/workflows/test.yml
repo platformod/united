@@ -12,6 +12,22 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    env:
+      UNITED_TEST_S3_ENDPOINT: http://localhost:4566
+      UNITED_TEST_S3_REQUIRED: "true"
+    services:
+      localstack:
+        image: localstack/localstack:4.14@sha256:3ebc37595918b8accb852f8048fef2aff047d465167edd655528065b07bc364a
+        ports:
+          - 4566:4566
+        env:
+          SERVICES: s3
+        options: >-
+          --health-cmd "curl -sf http://localhost:4566/_localstack/health || exit 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+          --health-start-period 10s
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -24,3 +40,5 @@ jobs:
         run: go build ./...
       - name: Test
         run: go test ./...
+      - name: Test orphan reconciliation against S3
+        run: go test ./internal/jobs -run 'TestOrphanLocalAndS3/s3' -v
