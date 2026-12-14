@@ -46,6 +46,32 @@ Configuration is environment-based. Serve mode requires both secrets.
 
 `UNITED_MASTER_KEY` and `UNITED_PB_ENCRYPTION` are independent secrets. Losing the PocketBase key makes settings unreadable; losing the master key makes state and the key sentinel unreadable. Back up both outside the PocketBase backup set.
 
+## Offline maintenance
+
+These commands run against `UNITED_DATA_DIR` without starting the server or telemetry. Stop `united serve` first, and set `UNITED_MASTER_KEY`/`UNITED_PB_ENCRYPTION` to the keys that protect the database. Commands that can write audit require `--actor <label>` or `UNITED_ACTOR`.
+
+```bash
+# Re-wrap every group key and the sentinel under a new master key.
+# Run with the CURRENT key in UNITED_MASTER_KEY and the matching
+# UNITED_MASTER_KEY_GENERATION; the command advances the stored generation.
+./dist/united rekey --old-key "$OLD_KEY" --new-key "$NEW_KEY" --actor ops
+
+# Repair one group's wrapped key without advancing the generation, for a
+# group created under a wrong key.
+./dist/united rekey --old-key "$WRONG_KEY" --new-key "$CURRENT_KEY" \
+  --group <group-id> --actor ops
+
+# Verify every retained version (current, non-current, tombstoned).
+./dist/united verify
+
+# Bypass the orphan mass-deletion brake for a deliberate forced cleanup.
+./dist/united cleanup --orphans --force
+```
+
+After a successful global rekey, update `UNITED_MASTER_KEY` to the new key and set `UNITED_MASTER_KEY_GENERATION` to the advanced generation before `serve` starts again. The startup gate refuses a database whose stored generation or sentinel does not match the environment. State documents are not rewritten: they stay encrypted under each group's unchanged data key.
+
+Restoring a post-rekey backup therefore needs the escrowed **new** master key and the generation recorded with that backup. `tests/restore/drill.sh` restores a built-in zip or a paired external snapshot, runs `verify`, and runs the Terraform harness against the restored instance; see the script header for its environment variables.
+
 ## Documentation
 
 User and operator documentation is a [Hugo](https://gohugo.io/) site in [`site/`](site/) using the [Hextra](https://github.com/imfing/hextra) theme. It follows the [Diátaxis](https://diataxis.fr/) structure: tutorials, how-to guides, reference, and explanation.

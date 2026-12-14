@@ -91,12 +91,14 @@ usage() {
 	awk 'NR > 2 && $0 == "set -eu" { exit } NR > 2 { sub(/^# ?/, ""); print }' "$0"
 }
 
-# mtime prints a file or directory modification time as epoch seconds.
+# mtime prints a file or directory modification time as epoch seconds. Prefer
+# GNU stat; BSD stat uses -f. A GNU stat -c probe fails on BSD, and the reverse
+# is not true (GNU stat -f prints the literal format), so probe GNU first.
 mtime() {
-	if stat -f %m "$1" >/dev/null 2>&1; then
-		stat -f %m "$1"
-	else
+	if stat -c %Y "$1" >/dev/null 2>&1; then
 		stat -c %Y "$1"
+	else
+		stat -f %m "$1"
 	fi
 }
 
