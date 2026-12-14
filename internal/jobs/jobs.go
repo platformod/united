@@ -91,6 +91,8 @@ func Register(app core.App, deps Deps) {
 	app.Cron().MustAdd(integrityScanID, integrityScanSchedule, func() {
 		RunIntegrityScan(g.integrity.Context(), deps)
 	})
+
+	scheduleIntegrityScan(g.integrity.Context(), deps)
 }
 
 // Shutdown stops every scheduled job guard. No new run starts and an in-flight
@@ -102,6 +104,8 @@ func Shutdown() {
 	active = nil
 	guardsMu.Unlock()
 
+	resetIntegrityCursor()
+
 	if g == nil {
 		return
 	}
@@ -109,35 +113,4 @@ func Shutdown() {
 	g.retention.Shutdown()
 	g.orphan.Shutdown()
 	g.integrity.Shutdown()
-}
-
-// RunIntegrityScan runs one state integrity scan. It currently acquires the job
-// guard and returns; Task 4.4 replaces the body and keeps the name.
-func RunIntegrityScan(ctx context.Context, deps Deps) {
-	guard := guardsFor(deps).integrity
-
-	release, ok := guard.Try()
-	if !ok {
-		return
-	}
-
-	defer release()
-
-	logStub(ctx, guard, deps, integrityScanID)
-}
-
-// logStub records that a guarded stub ran. It uses the guard context when the
-// caller passes none.
-func logStub(ctx context.Context, guard *Guard, deps Deps, job string, attrs ...slog.Attr) {
-	if ctx == nil {
-		ctx = guard.Context()
-	}
-
-	logger := deps.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-
-	attrs = append([]slog.Attr{slog.String("job", job)}, attrs...)
-	logger.LogAttrs(ctx, slog.LevelDebug, "scheduled job stub ran", attrs...)
 }

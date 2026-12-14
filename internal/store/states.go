@@ -28,6 +28,72 @@ var ErrStateNotFound = errors.New("state not found")
 // no bytes and must not fall back to older history.
 var ErrStateIntegrity = errors.New("state integrity check failed")
 
+// Integrity failure classes. Each wraps ErrStateIntegrity so a caller can
+// classify a failure without changing errors.Is(err, ErrStateIntegrity). The
+// class message is the exact failure text, so wrapping the class and the
+// sentinel keeps the historical error message unchanged.
+var (
+	ErrStateIntegrityFileMissing    = errors.New("state file is missing")
+	ErrStateIntegrityFileUnreadable = errors.New("state file cannot be read")
+	ErrStateIntegrityGroupKey       = errors.New("group key cannot be unwrapped")
+	ErrStateIntegrityDecrypt        = errors.New("state file cannot be decrypted")
+	ErrStateIntegrityLength         = errors.New("state length does not match metadata")
+	ErrStateIntegrityDigest         = errors.New("state digest does not match metadata")
+)
+
+// IntegrityCandidate identifies one active logical state with a current
+// version. The scan verifies exactly these versions.
+type IntegrityCandidate struct {
+	StateID   string
+	GroupID   string
+	Name      string
+	VersionID string
+}
+
+// IntegrityCandidates returns one page of active logical states that have a
+// current version, oldest first. A state without a current version, a
+// tombstoned state, and a purged state are never candidates.
+func (s *Store) IntegrityCandidates(ctx context.Context, offset, limit int) ([]IntegrityCandidate, error) {
+	records, err := s.app.FindRecordsByFilter(
+		"logical_states",
+		`status = {:status} && current_version != ""`,
+		"created,id",
+		limit,
+		offset,
+		dbx.Params{"status": string(state.StatusActive)},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list integrity candidates: %w", err)
+	}
+
+	candidates := make([]IntegrityCandidate, 0, len(records))
+
+	for _, record := range records {
+		candidates = append(candidates, IntegrityCandidate{
+			StateID:   record.Id,
+			GroupID:   record.GetString("group"),
+			Name:      record.GetString("name"),
+			VersionID: record.GetString("current_version"),
+		})
+	}
+
+	return candidates, nil
+}
+
+// CountIntegrityCandidates returns how many active logical states have a
+// current version. It mirrors IntegrityCandidates' filter.
+func (s *Store) CountIntegrityCandidates(ctx context.Context) (int, error) {
+	total, err := s.app.CountRecords("logical_states", dbx.NewExp(
+		"status = {:status} AND current_version != ''",
+		dbx.Params{"status": string(state.StatusActive)},
+	))
+	if err != nil {
+		return 0, fmt.Errorf("store: count integrity candidates: %w", err)
+	}
+
+	return int(total), nil
+}
+
 // ErrLockMismatch means the request did not present the lock ID that owns a
 // live lease, or it presented an ID when no live lease exists.
 var ErrLockMismatch = errors.New("lock id does not authorize this write")
@@ -288,7 +354,7 @@ func (s *Store) decryptVersion(
 ) ([]byte, error) {
 	groupKey, err := crypto.UnwrapGroupKey(groupRecord.GetString("wrapped_key"), s.cfg.MasterKey)
 	if err != nil {
-		return nil, fmt.Errorf("%w: group key cannot be unwrapped", ErrStateIntegrity)
+		return nil, fmt.Errorf("%w: %w", ErrStateIntegrity, ErrStateIntegrityGroupKey)
 	}
 
 	fsys, err := app.NewFilesystem()
@@ -303,7 +369,7 @@ func (s *Store) decryptVersion(
 
 	reader, err := fsys.GetReader(fileKey)
 	if err != nil {
-		return nil, fmt.Errorf("%w: state file is missing", ErrStateIntegrity)
+		return nil, fmt.Errorf("%w: %w", ErrStateIntegrity, ErrStateIntegrityFileMissing)
 	}
 	defer func() {
 		_ = reader.Close()
@@ -311,21 +377,21 @@ func (s *Store) decryptVersion(
 
 	envelope, err := io.ReadAll(reader)
 	if err != nil {
-		return nil, fmt.Errorf("%w: state file cannot be read", ErrStateIntegrity)
+		return nil, fmt.Errorf("%w: %w", ErrStateIntegrity, ErrStateIntegrityFileUnreadable)
 	}
 
 	plaintext, err := crypto.DecryptState(string(envelope), groupKey)
 	if err != nil {
-		return nil, fmt.Errorf("%w: state file cannot be decrypted", ErrStateIntegrity)
+		return nil, fmt.Errorf("%w: %w", ErrStateIntegrity, ErrStateIntegrityDecrypt)
 	}
 
 	if int64(len(plaintext)) != versionRecord.GetInt64("plaintext_bytes") {
-		return nil, fmt.Errorf("%w: state length does not match metadata", ErrStateIntegrity)
+		return nil, fmt.Errorf("%w: %w", ErrStateIntegrity, ErrStateIntegrityLength)
 	}
 
 	digest := sha256.Sum256(plaintext)
 	if hex.EncodeToString(digest[:]) != versionRecord.GetString("sha256") {
-		return nil, fmt.Errorf("%w: state digest does not match metadata", ErrStateIntegrity)
+		return nil, fmt.Errorf("%w: %w", ErrStateIntegrity, ErrStateIntegrityDigest)
 	}
 
 	return plaintext, nil

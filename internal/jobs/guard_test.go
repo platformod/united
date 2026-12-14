@@ -114,6 +114,9 @@ func TestGuardShutdown(t *testing.T) {
 func TestCronRegistration(t *testing.T) {
 	app, deps := integration.NewApp(t)
 
+	restore := jobs.SetIntegrityInitialDelayForTest(-1)
+	t.Cleanup(restore)
+
 	before := cronExpressions(t, app)
 	if len(before) == 0 {
 		t.Fatal("test app has no built-in cron jobs")

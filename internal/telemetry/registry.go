@@ -603,6 +603,7 @@ func seedEvents() []EventSpec {
 			Attributes: []string{
 				"united.count.checked",
 				"united.count.failed",
+				"united.count.remaining",
 				"united.duration_ms",
 			},
 			Description: "A state integrity scan finished. Success is INFO; a partial or failed scan is ERROR.",

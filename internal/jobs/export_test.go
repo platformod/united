@@ -77,3 +77,35 @@ func SetOrphanAfterCommittedSetForTest(hook func()) func() {
 		orphanAfterCommittedSet = previous
 	}
 }
+
+// SetIntegrityLimitsForTest shrinks the integrity-scan batch and wall-clock
+// budget for one test. It returns a restore function.
+func SetIntegrityLimitsForTest(batch int, budget time.Duration) func() {
+	previousBatch := integrityBatch
+	previousBudget := integrityBudget
+
+	integrityBatch = batch
+	integrityBudget = budget
+
+	return func() {
+		integrityBatch = previousBatch
+		integrityBudget = previousBudget
+	}
+}
+
+// SetIntegrityInitialDelayForTest changes the delay before the one-shot scan
+// scheduled by Register. A zero delay runs immediately; a negative delay
+// disables the one-shot run. It returns a restore function.
+func SetIntegrityInitialDelayForTest(delay time.Duration) func() {
+	previous := integrityInitialDelay
+	integrityInitialDelay = delay
+
+	return func() {
+		integrityInitialDelay = previous
+	}
+}
+
+// ResetIntegrityCursorForTest resets the process-wide rotation cursor.
+func ResetIntegrityCursorForTest() {
+	resetIntegrityCursor()
+}
