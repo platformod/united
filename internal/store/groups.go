@@ -93,17 +93,7 @@ func (s *Store) CreateGroup(ctx context.Context, actor Actor, name string) (Grou
 			return err
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "group_created",
-			Actor:       actor,
-			SubjectType: "group",
-			SubjectID:   group.ID,
-			GroupID:     group.ID,
-			Details: map[string]any{
-				"group_name":          normalized,
-				"credential_username": username,
-			},
-		})
+		return s.writeAudit(txApp, auditGroupCreated(actor, group.ID, normalized, username))
 	})
 	if err != nil {
 		return Group{}, "", err

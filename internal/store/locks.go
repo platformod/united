@@ -90,16 +90,10 @@ func (s *Store) acquireLock(
 	}
 
 	if created {
-		if err := s.writeAudit(app, auditEvent{
-			Type:        auditLogicalStateCreated,
-			Actor:       actor,
-			SubjectType: "logical_state",
-			SubjectID:   stateRecord.Id,
-			GroupID:     groupID,
-			Details: map[string]any{
-				"state_name": name,
-			},
-		}); err != nil {
+		if err := s.writeAudit(
+			app,
+			auditLogicalStateReserved(actor, groupID, stateRecord.Id, name),
+		); err != nil {
 			return state.LockInvalid, nil, err
 		}
 	}

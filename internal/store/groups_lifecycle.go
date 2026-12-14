@@ -126,14 +126,7 @@ func (s *Store) transitionGroup(
 			return fmt.Errorf("store: save group status: %w", err)
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        eventType,
-			Actor:       actor,
-			SubjectType: "group",
-			SubjectID:   groupID,
-			GroupID:     groupID,
-			Details:     map[string]any{"from": current, "to": to},
-		})
+		return s.writeAudit(txApp, auditGroupStatusChanged(eventType, actor, groupID, current, to))
 	})
 }
 
@@ -182,14 +175,7 @@ func (s *Store) RequestRetirement(
 			return fmt.Errorf("store: save retirement request: %w", err)
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "group_retirement_requested",
-			Actor:       actor,
-			SubjectType: "group",
-			SubjectID:   groupID,
-			GroupID:     groupID,
-			Details:     map[string]any{"from": from, "retention_days": retention},
-		})
+		return s.writeAudit(txApp, auditGroupRetirementRequested(actor, groupID, from, retention))
 	})
 	if err != nil {
 		return err
@@ -265,14 +251,10 @@ func (s *Store) CancelRetirement(ctx context.Context, actor Actor, groupID strin
 			return fmt.Errorf("store: save retirement cancellation: %w", err)
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "group_retirement_cancelled",
-			Actor:       actor,
-			SubjectType: "group",
-			SubjectID:   groupID,
-			GroupID:     groupID,
-			Details:     map[string]any{"from_status": fromStatus, "to": fromStatus},
-		})
+		return s.writeAudit(
+			txApp,
+			auditGroupRetirementCancelled(actor, groupID, fromStatus, fromStatus),
+		)
 	})
 	if err != nil {
 		return err
@@ -341,14 +323,7 @@ func (s *Store) SetRetentionDays(ctx context.Context, actor Actor, groupID strin
 			return fmt.Errorf("store: save retention days: %w", err)
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "group_retention_changed",
-			Actor:       actor,
-			SubjectType: "group",
-			SubjectID:   groupID,
-			GroupID:     groupID,
-			Details:     map[string]any{"from": from, "to": days},
-		})
+		return s.writeAudit(txApp, auditGroupRetentionChanged(actor, groupID, from, days))
 	})
 	if err != nil {
 		return err
@@ -390,14 +365,7 @@ func (s *Store) SetLeaseOverride(ctx context.Context, actor Actor, groupID, dura
 			return fmt.Errorf("store: save lease override: %w", err)
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "group_lease_override_changed",
-			Actor:       actor,
-			SubjectType: "group",
-			SubjectID:   groupID,
-			GroupID:     groupID,
-			Details:     map[string]any{"from": from, "to": duration},
-		})
+		return s.writeAudit(txApp, auditGroupLeaseOverrideChanged(actor, groupID, from, duration))
 	})
 	if err != nil {
 		return err

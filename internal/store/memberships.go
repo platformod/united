@@ -118,16 +118,8 @@ func (s *Store) Invite(ctx context.Context, actor Actor, groupID, userID string)
 
 		invitation = invitationFromRecord(record)
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "invitation_created",
-			Actor:       actor,
-			SubjectType: "user",
-			SubjectID:   userID,
-			GroupID:     groupID,
-			// The target user ID only. The email is never part of the audit
-			// trail.
-			Details: map[string]any{"user_id": userID},
-		})
+		// The target user ID only. The email is never part of the audit trail.
+		return s.writeAudit(txApp, auditInvitationCreated(actor, groupID, userID))
 	})
 	if err != nil {
 		return Invitation{}, err
@@ -181,13 +173,7 @@ func (s *Store) AcceptInvitation(
 
 		membership = membershipFromRecord(record)
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "invitation_accepted",
-			Actor:       actor,
-			SubjectType: "user",
-			SubjectID:   target,
-			GroupID:     groupID,
-		})
+		return s.writeAudit(txApp, auditInvitationAccepted(actor, groupID, target))
 	})
 	if err != nil {
 		return Membership{}, err
@@ -227,13 +213,7 @@ func (s *Store) RevokeInvitation(ctx context.Context, actor Actor, invitationID 
 			return fmt.Errorf("store: delete invitation: %w", err)
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "invitation_revoked",
-			Actor:       actor,
-			SubjectType: "user",
-			SubjectID:   target,
-			GroupID:     groupID,
-		})
+		return s.writeAudit(txApp, auditInvitationRevoked(actor, groupID, target))
 	})
 	if err != nil {
 		return err
@@ -305,14 +285,10 @@ func (s *Store) setMemberRole(
 		return fmt.Errorf("store: save membership role: %w", err)
 	}
 
-	return s.writeAudit(txApp, auditEvent{
-		Type:        "membership_role_changed",
-		Actor:       actor,
-		SubjectType: "membership",
-		SubjectID:   record.Id,
-		GroupID:     groupID,
-		Details:     map[string]any{"from": from, "to": role},
-	})
+	return s.writeAudit(
+		txApp,
+		auditMembershipRoleChanged(actor, record.Id, groupID, from, role),
+	)
 }
 
 // validateRole rejects a role the schema does not allow.
@@ -357,14 +333,7 @@ func (s *Store) RemoveMember(ctx context.Context, actor Actor, membershipID stri
 			return fmt.Errorf("store: delete membership: %w", err)
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "membership_removed",
-			Actor:       actor,
-			SubjectType: "membership",
-			SubjectID:   record.Id,
-			GroupID:     groupID,
-			Details:     map[string]any{"user_id": target},
-		})
+		return s.writeAudit(txApp, auditMembershipRemoved(actor, record.Id, groupID, target))
 	})
 	if err != nil {
 		return err
@@ -410,16 +379,9 @@ func (s *Store) LeaveGroup(ctx context.Context, actor Actor, groupID string) err
 			return fmt.Errorf("store: delete membership: %w", err)
 		}
 
-		return s.writeAudit(txApp, auditEvent{
-			Type:        "membership_removed",
-			Actor:       actor,
-			SubjectType: "membership",
-			SubjectID:   record.Id,
-			GroupID:     groupID,
-			// The self marker keeps the leave path distinguishable now that
-			// both paths share one event type.
-			Details: map[string]any{"self": true},
-		})
+		// The self marker keeps the leave path distinguishable now that both
+		// paths share one event type.
+		return s.writeAudit(txApp, auditMembershipLeft(actor, record.Id, groupID))
 	})
 	if err != nil {
 		return err

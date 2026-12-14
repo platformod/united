@@ -2,7 +2,11 @@
 
 package store
 
-import "time"
+import (
+	"time"
+
+	"github.com/pocketbase/pocketbase/core"
+)
 
 // RetirementEligibleAt exposes the retirement cutoff helper to package tests.
 func RetirementEligibleAt(requestedAt time.Time, retentionDays int, now time.Time) bool {
@@ -29,4 +33,39 @@ func (s *Store) TestLockCredential(credentialID string) func() {
 	guard.Lock()
 
 	return guard.Unlock
+}
+
+// AuditEventTypesForTest returns every event type the catalog accepts.
+func AuditEventTypesForTest() []string {
+	types := make([]string, 0, len(auditCatalog))
+	for eventType := range auditCatalog {
+		types = append(types, eventType)
+	}
+
+	return types
+}
+
+// AuditSchemaVersionForTest returns the audit payload schema version.
+func AuditSchemaVersionForTest() int {
+	return auditSchemaVersion
+}
+
+// ValidateAuditDetailsForTest reports whether details match the catalogued shape
+// for eventType.
+func ValidateAuditDetailsForTest(eventType string, details map[string]any) error {
+	_, err := validateAuditEvent(eventType, details)
+
+	return err
+}
+
+// WriteAuditForTest appends one catalogued event through the real writer with a
+// fixed actor and subject.
+func WriteAuditForTest(app core.App, eventType string, details map[string]any) error {
+	return writeAudit(app, auditEvent{
+		Type:        eventType,
+		Actor:       Actor{Type: "user", ID: "test-actor", RequestID: "req-test"},
+		SubjectType: "test",
+		SubjectID:   "test-subject",
+		Details:     details,
+	})
 }

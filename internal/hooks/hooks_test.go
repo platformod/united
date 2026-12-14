@@ -61,7 +61,7 @@ func newFixture(t *testing.T) *fixture {
 	user := createUser(t, app, fixtureOwnerEmail, fixtureOwnerPass)
 
 	st := store.New(app, deps.Config, deps.Logger, nil)
-	hooks.Register(app, st)
+	hooks.Register(app, st, deps.Logger)
 
 	group, _, err := st.CreateGroup(context.Background(), store.Actor{
 		Type:      "user",

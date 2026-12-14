@@ -142,13 +142,7 @@ func (s *Store) rotateCredential(
 		return "", fmt.Errorf("store: save rotated credential: %w", err)
 	}
 
-	if err := s.writeAudit(txApp, auditEvent{
-		Type:        "credential_rotated",
-		Actor:       actor,
-		SubjectType: "credential",
-		SubjectID:   record.Id,
-		GroupID:     groupID,
-	}); err != nil {
+	if err := s.writeAudit(txApp, auditCredentialRotated(actor, groupID, record.Id)); err != nil {
 		return "", err
 	}
 
@@ -229,18 +223,11 @@ func (s *Store) setCredentialEnabled(
 		return fmt.Errorf("store: save credential enabled state: %w", err)
 	}
 
-	eventType := "credential_disabled"
 	if enabled {
-		eventType = "credential_enabled"
+		return s.writeAudit(txApp, auditCredentialEnabled(actor, groupID, record.Id))
 	}
 
-	return s.writeAudit(txApp, auditEvent{
-		Type:        eventType,
-		Actor:       actor,
-		SubjectType: "credential",
-		SubjectID:   record.Id,
-		GroupID:     groupID,
-	})
+	return s.writeAudit(txApp, auditCredentialDisabled(actor, groupID, record.Id))
 }
 
 // loadCredential loads one credential, mapping a missing row to

@@ -54,10 +54,6 @@ var ErrEmptyStateDoc = errors.New("state document is empty")
 // writes even if the request authenticated before the change.
 var ErrGroupUnavailable = errors.New("group is unavailable")
 
-// auditStateTombstoned records a DELETE that moved a logical state to
-// tombstoned.
-const auditStateTombstoned = "state_tombstoned"
-
 // Version is the metadata of one stored state version.
 type Version struct {
 	ID             string
@@ -209,16 +205,7 @@ func (s *Store) applyTombstone(
 		return fmt.Errorf("store: save tombstoned state: %w", err)
 	}
 
-	return s.writeAudit(app, auditEvent{
-		Type:        auditStateTombstoned,
-		Actor:       actor,
-		SubjectType: "logical_state",
-		SubjectID:   stateRecord.Id,
-		GroupID:     groupID,
-		Details: map[string]any{
-			"state_name": name,
-		},
-	})
+	return s.writeAudit(app, auditStateTombstoned(actor, groupID, stateRecord.Id, name))
 }
 
 // checkTombstoneLock enforces the delete lock contract. A live lease requires

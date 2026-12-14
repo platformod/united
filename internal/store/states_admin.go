@@ -15,9 +15,6 @@ import (
 	"github.com/platformod/united/internal/state"
 )
 
-// auditStateRestored records an owner restore of a tombstoned state.
-const auditStateRestored = "state_restored"
-
 // AdminTombstone tombstones a state through the owner control plane. The actor
 // must be an owner of the group, and a superuser is trusted.
 //
@@ -229,16 +226,10 @@ func (s *Store) retainedVersion(
 
 // writeRestoreAudit appends the single state_restored event for a restore.
 func (s *Store) writeRestoreAudit(app core.App, actor Actor, stateRecord *core.Record) error {
-	return s.writeAudit(app, auditEvent{
-		Type:        auditStateRestored,
-		Actor:       actor,
-		SubjectType: "logical_state",
-		SubjectID:   stateRecord.Id,
-		GroupID:     stateRecord.GetString("group"),
-		Details: map[string]any{
-			"state_name": stateRecord.GetString("name"),
-		},
-	})
+	return s.writeAudit(
+		app,
+		auditStateRestored(actor, stateRecord.GetString("group"), stateRecord.Id, stateRecord.GetString("name")),
+	)
 }
 
 // loadAdminState loads one logical state by ID. The control plane addresses the
