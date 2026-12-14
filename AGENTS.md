@@ -10,7 +10,7 @@ Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/
 
 ## Repository map
 
-- `cmd/united/main.go` — process entry point. Builds PocketBase with `DefaultDataDir` and `DefaultEncryptionEnv`, adds `serve`, `superuser`, `migrate`, and the hidden `dev-seed` command, and loads serve configuration and telemetry inside the serve command's `PreRunE`. `dev-seed` requires `DEV=true`, applies migrations, runs the startup key gate, and prints a seeded group and Terraform credential for local harnesses.
+- `cmd/united/main.go` — process entry point. Builds PocketBase with `DefaultDataDir` and `DefaultEncryptionEnv`, adds `serve`, `superuser`, `migrate`, the hidden `dev-seed` command, and the `rekey`, `verify`, and `cleanup` offline commands, and loads serve configuration and telemetry inside the serve command's `PreRunE`. `dev-seed` requires `DEV=true`, applies migrations, runs the startup key gate, and prints a seeded group and Terraform credential for local harnesses.
 - `internal/wire/` — composition root. `wire.Register` binds the startup key gate to `OnServe` and telemetry shutdown to `OnTerminate`; it imports `internal/migrations` for its side effect. `wire.KeyGate` is exported for offline tooling such as `dev-seed`.
 - `internal/config/` — environment-backed runtime configuration and mode checks (`ModeServe`, `ModeCommand`).
 - `internal/telemetry/` — optional OpenTelemetry setup, the stdout JSON logger, event envelopes, and attribute redaction.
@@ -20,6 +20,7 @@ Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/
 - `internal/httpapi/` — Terraform `/state` contract handlers, Basic Auth, the owner `/download` route, error mapping, and the exact `423` lock payload.
 - `internal/hooks/` — record validators, request guards, enrichment, and the terminal direct-file-download denial.
 - `internal/jobs/` — scheduled maintenance. A per-job single-flight `Guard` makes each job skip rather than overlap, `Register` adds stable cron entries for retention cleanup and group purge, orphan reconciliation, and the state integrity scan, and schedules one one-shot integrity run shortly after serve.
+- `internal/offline/` — the offline `rekey`, `verify`, and `cleanup` commands. `Register` binds them to the app root command; each applies migrations and passes the startup key gate before its body, requires `--actor` or `UNITED_ACTOR` when it can write audit, and writes plain stdout lines without starting the server or telemetry.
 - `internal/migrations/` — hand-written PocketBase domain schema and migration tests.
 - `tests/integration/` — migrated PocketBase test-app harness used by the store and HTTP suites.
 - `tests/` — Terraform end-to-end harness. `make -C tests` builds the binary, starts a disposable server, runs the client lifecycle and local-to-HTTP backend migration tests, and drives the lock, method, and size matrix plus force-unlock. Generated state, credentials, and logs stay in git-ignored `tests/.work/`.

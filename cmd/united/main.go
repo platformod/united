@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/platformod/united/internal/config"
+	"github.com/platformod/united/internal/offline"
 	"github.com/platformod/united/internal/telemetry"
 	"github.com/platformod/united/internal/wire"
 )
@@ -76,6 +77,10 @@ func run() error {
 	app.RootCmd.AddCommand(pbcmd.NewSuperuserCommand(app))
 	app.RootCmd.AddCommand(newDevSeedCommand(app))
 	migratecmd.MustRegister(app, app.RootCmd, migratecmd.Config{Automigrate: false})
+
+	// Offline commands apply migrations and pass the key gate themselves, so
+	// they are registered before Execute bootstraps the app.
+	offline.Register(app.RootCmd, offline.Deps{App: app})
 
 	return app.Execute()
 }
