@@ -55,13 +55,18 @@ func RunRetentionCleanup(ctx context.Context, deps Deps) {
 		ctx = guard.Context()
 	}
 
-	if deps.App == nil {
-		return
-	}
-
 	logger := deps.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+
+	if deps.App == nil {
+		logger.LogAttrs(ctx, slog.LevelError,
+			"retention cleanup skipped: app dependency is missing",
+			slog.String("job", retentionCleanupID),
+		)
+
+		return
 	}
 
 	st := store.New(deps.App, deps.Config, logger, deps.Clock)

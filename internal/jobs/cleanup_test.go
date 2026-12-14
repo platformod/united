@@ -675,6 +675,31 @@ func TestRemainingCount(t *testing.T) {
 	}
 }
 
+// TestCleanupMissingAppLogs proves a missing app dependency is visible instead
+// of a silent return.
+func TestCleanupMissingAppLogs(t *testing.T) {
+	f := newCleanupFixture(t)
+
+	deps := f.deps
+	deps.App = nil
+
+	jobs.RunRetentionCleanup(context.Background(), deps)
+
+	if !strings.Contains(f.logs.String(), "app dependency is missing") {
+		t.Error("missing app dependency was not logged")
+	}
+
+	if !strings.Contains(f.logs.String(), `"job":"retention-cleanup"`) {
+		t.Error("missing app dependency log does not carry the retention job ID")
+	}
+
+	for _, event := range f.events() {
+		if event.Event == cleanupRunEvent {
+			t.Errorf("cleanup run event emitted for a missing app: %+v", event)
+		}
+	}
+}
+
 // TestRecheckPreventsRemoval proves a policy extension committed after selection
 // but before the transaction prevents removal and is reported as skipped.
 func TestRecheckPreventsRemoval(t *testing.T) {
