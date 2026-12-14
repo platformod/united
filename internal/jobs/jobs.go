@@ -60,9 +60,9 @@ func guardsFor(deps Deps) *guards {
 		}
 
 		active = &guards{
-			retention: NewGuard(context.Background(), logger),
-			orphan:    NewGuard(context.Background(), logger),
-			integrity: NewGuard(context.Background(), logger),
+			retention: NewGuard(context.Background(), logger, retentionCleanupID),
+			orphan:    NewGuard(context.Background(), logger, orphanReconciliationID),
+			integrity: NewGuard(context.Background(), logger, integrityScanID),
 		}
 	}
 

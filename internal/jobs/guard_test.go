@@ -22,18 +22,22 @@ import (
 // skippedEvent is the telemetry event the guard emits when it refuses a run.
 const skippedEvent = "united.cleanup.skipped"
 
+// testGuardJob is the job ID a guard under test reports as united.phase.
+const testGuardJob = "retention-cleanup"
+
 // eventRecord is one JSON log line reduced to the fields these tests assert.
 type eventRecord struct {
 	Message string `json:"msg"`
 	Event   string `json:"otel.event.name"`
 	Outcome string `json:"united.outcome"`
+	Phase   string `json:"united.phase"`
 }
 
 // TestGuardSingleFlight proves the guard admits one holder at a time, admits
 // the next holder after release, treats a double release as harmless, and
 // picks exactly one winner under contention.
 func TestGuardSingleFlight(t *testing.T) {
-	guard := jobs.NewGuard(context.Background(), discardLogger())
+	guard := jobs.NewGuard(context.Background(), discardLogger(), testGuardJob)
 
 	release, ok := guard.Try()
 	if !ok || release == nil {
@@ -77,7 +81,7 @@ func TestGuardSingleFlight(t *testing.T) {
 func TestGuardShutdown(t *testing.T) {
 	var buf bytes.Buffer
 
-	guard := jobs.NewGuard(context.Background(), jsonLogger(&buf))
+	guard := jobs.NewGuard(context.Background(), jsonLogger(&buf), testGuardJob)
 
 	release, ok := guard.Try()
 	if !ok || release == nil {
@@ -105,6 +109,14 @@ func TestGuardShutdown(t *testing.T) {
 	records := decodeRecords(t, &buf)
 	if got := countSkipped(records, "shutdown"); got != 1 {
 		t.Fatalf("shutdown skip records = %d, want 1", got)
+	}
+
+	if len(records) != 1 {
+		t.Fatalf("captured records = %d, want only the shutdown skip", len(records))
+	}
+
+	if records[0].Phase != testGuardJob {
+		t.Errorf("shutdown skip phase = %q, want %q", records[0].Phase, testGuardJob)
 	}
 }
 
@@ -174,7 +186,7 @@ func TestCronRegistration(t *testing.T) {
 func TestOverlapSkips(t *testing.T) {
 	var buf bytes.Buffer
 
-	guard := jobs.NewGuard(context.Background(), jsonLogger(&buf))
+	guard := jobs.NewGuard(context.Background(), jsonLogger(&buf), testGuardJob)
 
 	release, ok := guard.Try()
 	if !ok || release == nil {
@@ -195,6 +207,10 @@ func TestOverlapSkips(t *testing.T) {
 	for _, record := range records {
 		if record.Event != skippedEvent {
 			t.Errorf("unexpected event %q in captured records", record.Event)
+		}
+
+		if record.Phase != testGuardJob {
+			t.Errorf("overlap skip phase = %q, want %q", record.Phase, testGuardJob)
 		}
 	}
 }

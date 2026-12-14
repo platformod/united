@@ -27,6 +27,7 @@ const (
 // refused and reported as a telemetry skip.
 type Guard struct {
 	logger *slog.Logger
+	job    string
 
 	mu     sync.Mutex
 	held   bool
@@ -36,9 +37,10 @@ type Guard struct {
 	cancel context.CancelFunc
 }
 
-// NewGuard returns a guard whose context is cancelled by Shutdown. A nil
-// context uses context.Background and a nil logger uses slog.Default.
-func NewGuard(ctx context.Context, logger *slog.Logger) *Guard {
+// NewGuard returns a guard for the named job whose context is cancelled by
+// Shutdown. A nil context uses context.Background and a nil logger uses
+// slog.Default. The job ID is reported as united.phase on every skip.
+func NewGuard(ctx context.Context, logger *slog.Logger, job string) *Guard {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -51,6 +53,7 @@ func NewGuard(ctx context.Context, logger *slog.Logger) *Guard {
 
 	return &Guard{
 		logger: logger,
+		job:    job,
 		ctx:    guardCtx,
 		cancel: cancel,
 	}
@@ -65,14 +68,14 @@ func (g *Guard) Try() (func(), bool) {
 
 	if g.closed {
 		g.mu.Unlock()
-		telemetry.Event(g.ctx, g.logger, skippedEvent, outcomeShutdown)
+		telemetry.Event(g.ctx, g.logger, skippedEvent, outcomeShutdown, slog.String("united.phase", g.job))
 
 		return nil, false
 	}
 
 	if g.held {
 		g.mu.Unlock()
-		telemetry.Event(g.ctx, g.logger, skippedEvent, outcomeOverlap)
+		telemetry.Event(g.ctx, g.logger, skippedEvent, outcomeOverlap, slog.String("united.phase", g.job))
 
 		return nil, false
 	}
