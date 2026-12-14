@@ -22,6 +22,18 @@ func SetCleanupLimitsForTest(groups, versions int, budget time.Duration) func() 
 	}
 }
 
+// SetCleanupBeforeGroupForTest installs a hook that runs after group candidate
+// selection and before the per-item transaction. It exists so a test can change
+// a group's retirement state before the recheck. A nil hook clears it.
+func SetCleanupBeforeGroupForTest(hook func()) func() {
+	previous := cleanupBeforeGroup
+	cleanupBeforeGroup = hook
+
+	return func() {
+		cleanupBeforeGroup = previous
+	}
+}
+
 // SetCleanupBeforeItemForTest installs a hook that runs after candidate
 // selection and before the per-item transaction. It exists so a test can commit
 // a policy change before the recheck. A nil hook clears it.

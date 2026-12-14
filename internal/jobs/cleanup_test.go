@@ -72,7 +72,7 @@ func newCleanupFixture(t *testing.T) *cleanupFixture {
 		app:   app,
 		deps:  deps,
 		clock: clock,
-		store: store.New(app, deps.Config, deps.Logger, clock),
+		store: integration.NewHookedStore(app, wireDeps, clock),
 		logs:  logs,
 	}
 }
@@ -92,11 +92,19 @@ func (f *cleanupFixture) setLimits(groups, versions int, budget time.Duration) {
 	f.t.Cleanup(restore)
 }
 
-// setBeforeItem installs the pre-recheck hook for this test.
+// setBeforeItem installs the pre-transaction hook for version retention.
 func (f *cleanupFixture) setBeforeItem(hook func()) {
 	f.t.Helper()
 
 	restore := jobs.SetCleanupBeforeItemForTest(hook)
+	f.t.Cleanup(restore)
+}
+
+// setBeforeGroup installs the pre-transaction hook for group purge.
+func (f *cleanupFixture) setBeforeGroup(hook func()) {
+	f.t.Helper()
+
+	restore := jobs.SetCleanupBeforeGroupForTest(hook)
 	f.t.Cleanup(restore)
 }
 
@@ -170,6 +178,32 @@ func (f *cleanupFixture) retire(groupID string, requestedAt time.Time) {
 	record.Set("retirement_from_status", "active")
 	record.Set("retirement_requested_at", requestedAt)
 	f.save(record)
+}
+
+// cancelRetirement applies the stored result of a retirement cancel.
+func (f *cleanupFixture) cancelRetirement(groupID string) {
+	f.t.Helper()
+
+	record := f.record("groups", groupID)
+	record.Set("status", "active")
+	record.Set("retirement_from_status", "")
+	record.Set("retirement_requested_at", "")
+	f.save(record)
+}
+
+// restoreState applies the stored result of an owner restoration: the pointer
+// version becomes current and the state returns to active.
+func (f *cleanupFixture) restoreState(stateID, versionID string) {
+	f.t.Helper()
+
+	version := f.record("state_versions", versionID)
+	version.Set("non_current_at", "")
+	f.save(version)
+
+	stateRecord := f.record("logical_states", stateID)
+	stateRecord.Set("status", "active")
+	stateRecord.Set("tombstoned_at", "")
+	f.save(stateRecord)
 }
 
 // setRetention changes a group's retention policy.
@@ -416,6 +450,22 @@ func (f *cleanupFixture) summary(phase string) cleanupEvent {
 
 // ptrTime returns a pointer to t.
 func ptrTime(t time.Time) *time.Time { return &t }
+
+// TestCleanupFixtureRegistersValidators proves the fixture binds the production
+// record validators, so a future tightening cannot silently pass cleanup tests.
+func TestCleanupFixtureRegistersValidators(t *testing.T) {
+	f := newCleanupFixture(t)
+
+	group := f.createGroup("active")
+	stateID, _ := f.seedState(group.id, "prod", "active", 0, []seedVersion{{}})
+
+	record := f.record("logical_states", stateID)
+	record.Set("status", "purged")
+
+	if err := f.app.Save(record); err == nil {
+		t.Fatal("invalid active-to-purged transition was accepted")
+	}
+}
 
 // TestPurgeBeforeRetention proves an eligible group is purged as a whole before
 // the version phase runs, so its versions never get per-version cleanup.
@@ -666,6 +716,101 @@ func TestRecheckPreventsRemoval(t *testing.T) {
 	}
 }
 
+// TestRetirementCancelPreventsPurge proves a cancellation committed after
+// candidate selection but before the purge transaction prevents the purge.
+func TestRetirementCancelPreventsPurge(t *testing.T) {
+	f := newCleanupFixture(t)
+	f.setLimits(10, 1000, time.Minute)
+
+	group := f.createGroup("retiring")
+	f.retire(group.id, f.clock.Now().AddDate(0, 0, -40))
+
+	cancelled := false
+
+	f.setBeforeGroup(func() {
+		if cancelled {
+			return
+		}
+
+		cancelled = true
+
+		f.cancelRetirement(group.id)
+	})
+
+	f.run()
+
+	if !f.exists("groups", group.id) {
+		t.Fatal("cancelled group was purged")
+	}
+
+	if got := f.record("groups", group.id).GetString("status"); got != "active" {
+		t.Errorf("group status = %q, want %q", got, "active")
+	}
+
+	if got := f.count("retired_groups", "group_id = {:group}", dbx.Params{"group": group.id}); got != 0 {
+		t.Errorf("retired markers = %d, want 0", got)
+	}
+
+	if got := f.audits(group.id, "group_purged"); len(got) != 0 {
+		t.Errorf("group_purged events = %d, want 0", len(got))
+	}
+
+	summary := f.summary(cleanupPhaseGroupPurge)
+	if summary.Deleted != 0 || summary.Skipped != 1 {
+		t.Errorf("group summary deleted = %d, skipped = %d, want 0 and 1", summary.Deleted, summary.Skipped)
+	}
+}
+
+// TestRestorationPreventsVersionRemoval proves a restoration committed after
+// candidate selection but before the removal transaction prevents the removal.
+func TestRestorationPreventsVersionRemoval(t *testing.T) {
+	f := newCleanupFixture(t)
+	f.setLimits(10, 1000, time.Minute)
+
+	group := f.createGroup("active")
+
+	stateID, versions := f.seedState(group.id, "prod", "tombstoned", 0, []seedVersion{
+		{nonCurrentAt: ptrTime(f.clock.Now().AddDate(0, 0, -40))},
+		{nonCurrentAt: ptrTime(f.clock.Now().AddDate(0, 0, -1))},
+	})
+
+	restored := false
+
+	f.setBeforeItem(func() {
+		if restored {
+			return
+		}
+
+		restored = true
+
+		f.restoreState(stateID, versions[0])
+	})
+
+	f.run()
+
+	if !f.exists("state_versions", versions[0]) {
+		t.Error("restored version was removed")
+	}
+
+	stateRecord := f.record("logical_states", stateID)
+	if got := stateRecord.GetString("status"); got != "active" {
+		t.Errorf("state status = %q, want %q", got, "active")
+	}
+
+	if got := stateRecord.GetString("current_version"); got != versions[0] {
+		t.Errorf("current_version = %q, want %q", got, versions[0])
+	}
+
+	if got := f.audits(group.id, "state_restoration_target_removed"); len(got) != 0 {
+		t.Errorf("state_restoration_target_removed events = %d, want 0", len(got))
+	}
+
+	summary := f.summary(cleanupPhaseVersionRetention)
+	if summary.Deleted != 0 || summary.Skipped != 1 {
+		t.Errorf("version summary deleted = %d, skipped = %d, want 0 and 1", summary.Deleted, summary.Skipped)
+	}
+}
+
 // TestTombstonedPointerClear proves removing a tombstoned state's pointer
 // version clears the pointer, audits the loss, and keeps the state restorable
 // only from its remaining history.
@@ -762,6 +907,49 @@ func TestPurgedTransition(t *testing.T) {
 
 	if !f.exists("state_versions", activeVersions[0]) {
 		t.Error("active state's current version was removed")
+	}
+}
+
+// TestLastVersionClearsPointerAndPurges proves removing a tombstoned state's
+// last version clears the pointer, audits the loss, and transitions the state
+// to purged in one run.
+func TestLastVersionClearsPointerAndPurges(t *testing.T) {
+	f := newCleanupFixture(t)
+	f.setLimits(10, 1000, time.Minute)
+
+	group := f.createGroup("active")
+
+	stateID, versions := f.seedState(group.id, "gone", "tombstoned", 0, []seedVersion{
+		{nonCurrentAt: ptrTime(f.clock.Now().AddDate(0, 0, -40))},
+	})
+
+	f.run()
+
+	if f.exists("state_versions", versions[0]) {
+		t.Error("last tombstoned version still exists")
+	}
+
+	stateRecord := f.record("logical_states", stateID)
+
+	if got := stateRecord.GetString("status"); got != "purged" {
+		t.Errorf("state status = %q, want %q", got, "purged")
+	}
+
+	if got := stateRecord.GetDateTime("purged_at"); got.IsZero() {
+		t.Error("purged_at is empty")
+	}
+
+	if got := stateRecord.GetString("current_version"); got != "" {
+		t.Errorf("current_version = %q, want empty", got)
+	}
+
+	events := f.audits(group.id, "state_restoration_target_removed")
+	if len(events) != 1 {
+		t.Fatalf("state_restoration_target_removed events = %d, want 1", len(events))
+	}
+
+	if got := decodeCleanupDetails(t, events[0])["version_id"]; got != versions[0] {
+		t.Errorf("audit version_id = %v, want %q", got, versions[0])
 	}
 }
 

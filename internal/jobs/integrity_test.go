@@ -87,7 +87,7 @@ func newIntegrityFixture(t *testing.T) *integrityFixture {
 		app:          app,
 		deps:         deps,
 		clock:        clock,
-		store:        store.New(app, deps.Config, deps.Logger, clock),
+		store:        integration.NewHookedStore(app, wireDeps, clock),
 		logs:         logs,
 		fs:           fsys,
 		collectionID: collection.Id,
@@ -200,20 +200,26 @@ func (f *integrityFixture) stateRecord(name string) *core.Record {
 	return record
 }
 
-// setStatus changes one state's status without touching its versions.
-func (f *integrityFixture) setStatus(stateID, status string) {
+// createPurgedState reserves a purged state with no version and no pointer.
+func (f *integrityFixture) createPurgedState(name string) string {
 	f.t.Helper()
 
-	record, err := f.app.FindRecordById("logical_states", stateID)
+	collection, err := f.app.FindCollectionByNameOrId("logical_states")
 	if err != nil {
-		f.t.Fatalf("find state %q: %v", stateID, err)
+		f.t.Fatalf("find logical_states collection: %v", err)
 	}
 
-	record.Set("status", status)
+	record := core.NewRecord(collection)
+	record.Set("group", f.groupID)
+	record.Set("name", name)
+	record.Set("status", "purged")
+	record.Set("purged_at", f.clock.Now())
 
 	if err := f.app.Save(record); err != nil {
-		f.t.Fatalf("save state %q: %v", stateID, err)
+		f.t.Fatalf("save purged state: %v", err)
 	}
+
+	return record.Id
 }
 
 // versionKey returns a version's storage key.
@@ -460,6 +466,26 @@ func (f *integrityFixture) assertFailure(
 	}
 }
 
+// TestIntegrityFixtureRegistersValidators proves the fixture binds the
+// production record validators, so a future tightening cannot silently pass
+// integrity tests.
+func TestIntegrityFixtureRegistersValidators(t *testing.T) {
+	f := newIntegrityFixture(t)
+
+	stateID := f.createEmptyState("reserved")
+
+	record, err := f.app.FindRecordById("logical_states", stateID)
+	if err != nil {
+		t.Fatalf("find state %q: %v", stateID, err)
+	}
+
+	record.Set("status", "active")
+
+	if err := f.app.Save(record); err == nil {
+		t.Fatal("active state without a current version was accepted")
+	}
+}
+
 // TestIntegrityChecksCurrentOnly proves only active current versions are
 // checked. Superseded, tombstoned, purged, and empty states are skipped.
 func TestIntegrityChecksCurrentOnly(t *testing.T) {
@@ -472,8 +498,8 @@ func TestIntegrityChecksCurrentOnly(t *testing.T) {
 
 	gone := f.publish("gone", "integrity-gone-body")
 	f.tombstone("gone")
-	f.setStatus(f.stateRecord("gone").Id, "purged")
 
+	f.createPurgedState("purged")
 	f.createEmptyState("reserved")
 
 	// Tamper with every version the scan must skip. A wrong check would emit a

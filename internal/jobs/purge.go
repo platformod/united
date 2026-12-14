@@ -10,6 +10,11 @@ import (
 	"github.com/platformod/united/internal/store"
 )
 
+// cleanupBeforeGroup is a test seam. It runs after group candidate selection
+// and before the per-item transaction so a test can change a group's retirement
+// state before the recheck. It is nil in production.
+var cleanupBeforeGroup func()
+
 // purgeEligibleGroups removes retirement-eligible groups, oldest request first.
 // It runs before version retention so an eligible group's versions are deleted
 // by the group cascade rather than one at a time.
@@ -36,8 +41,8 @@ func purgeEligibleGroups(ctx context.Context, st *store.Store, logger *slog.Logg
 			break
 		}
 
-		if cleanupBeforeItem != nil {
-			cleanupBeforeItem()
+		if cleanupBeforeGroup != nil {
+			cleanupBeforeGroup()
 		}
 
 		processed++
