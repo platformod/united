@@ -344,8 +344,10 @@ func validateGroup(e *core.RecordEvent) error {
 }
 
 // rejectLogicalStateAPIPatch prevents the generic REST update route from
-// forging lifecycle transitions or lock state. Model saves from the store are
-// unaffected because they do not trigger the request hook.
+// changing a state's identity, forging lifecycle transitions, or forging lock
+// state. Names are permanently reserved and a state never moves between groups
+// (#412), so name and group are as immutable as the pointer. Model saves from
+// the store are unaffected because they do not trigger the request hook.
 func rejectLogicalStateAPIPatch(e *core.RecordRequestEvent) error {
 	original := e.Record.Original()
 	if original.Id == "" {
@@ -353,6 +355,8 @@ func rejectLogicalStateAPIPatch(e *core.RecordRequestEvent) error {
 	}
 
 	fields := []string{
+		"name",
+		"group",
 		"current_version",
 		"status",
 		"tombstoned_at",
@@ -365,7 +369,10 @@ func rejectLogicalStateAPIPatch(e *core.RecordRequestEvent) error {
 
 	for _, field := range fields {
 		if fieldChanged(e.Record, original, field) {
-			return e.BadRequestError("Lifecycle and lock fields cannot be changed through the API.", nil)
+			return e.BadRequestError(
+				"State identity, lifecycle, and lock fields cannot be changed through the API.",
+				nil,
+			)
 		}
 	}
 

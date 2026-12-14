@@ -462,3 +462,103 @@ func TestStateAdminSuperuserTombstone(t *testing.T) {
 		t.Errorf("audit actor_type = %q, want %q", got, "superuser")
 	}
 }
+
+// createOwnedGroup creates one more group owned by the fixture owner.
+func createOwnedGroup(t *testing.T, f *fixture, name string) store.Group {
+	t.Helper()
+
+	group, _, err := f.st.CreateGroup(context.Background(), store.Actor{
+		Type:      "user",
+		ID:        f.user.Id,
+		RequestID: fixtureRequestID,
+	}, name)
+	if err != nil {
+		t.Fatalf("CreateGroup(%q) error = %v", name, err)
+	}
+
+	return group
+}
+
+// TestOwnerStateIdentityPatchRejected proves #412 through the API: an owner
+// cannot rename a state or move it to another group it also owns, and a
+// rejected patch leaves the row, its versions, and the data-plane lookup
+// unchanged.
+//
+//nolint:cyclop,funlen // The two identity cases and their unchanged-state proof read as one story.
+func TestOwnerStateIdentityPatchRejected(t *testing.T) {
+	cases := []struct {
+		name    string
+		field   string
+		prepare func(*testing.T, *fixture) (value, otherGroupID string)
+	}{
+		{
+			name:  "rename",
+			field: "name",
+			prepare: func(*testing.T, *fixture) (string, string) {
+				return `"prod-renamed"`, ""
+			},
+		},
+		{
+			name:  "move to another owned group",
+			field: "group",
+			prepare: func(t *testing.T, f *fixture) (string, string) {
+				other := createOwnedGroup(t, f, "other-owner-group")
+
+				return `"` + other.ID + `"`, other.ID
+			},
+		},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+
+			version := publish(t, f, fixtureStateName, []byte(`{"serial":1}`), "")
+			record := stateRecord(t, f, fixtureStateName)
+			value, otherGroupID := test.prepare(t, f)
+
+			runScenario(t, f, pbtests.ApiScenario{
+				Method:          http.MethodPatch,
+				URL:             logicalStatesURL + "/" + record.Id,
+				Headers:         userAuthHeaders(f),
+				Body:            strings.NewReader(statePatchBody(`"` + test.field + `":` + value)),
+				ExpectedStatus:  http.StatusBadRequest,
+				ExpectedContent: []string{`"status":400`},
+			})
+
+			persisted := stateRecord(t, f, fixtureStateName)
+			if persisted.Id != record.Id || persisted.GetString("group") != f.group.ID {
+				t.Errorf(
+					"state identity = (%q, %q), want the unchanged (%q, %q)",
+					persisted.Id,
+					persisted.GetString("group"),
+					record.Id,
+					f.group.ID,
+				)
+			}
+
+			if got := persisted.GetString("name"); got != fixtureStateName {
+				t.Errorf("state name = %q, want the unchanged %q", got, fixtureStateName)
+			}
+
+			if got := stateVersionCount(t, f, record.Id); got != 1 {
+				t.Errorf("state versions = %d, want the unchanged 1", got)
+			}
+
+			if got := versionRecord(t, f, version.ID).GetString("logical_state"); got != record.Id {
+				t.Errorf("version logical_state = %q, want the unchanged %q", got, record.Id)
+			}
+
+			body, _, err := f.st.ReadState(context.Background(), f.group.ID, fixtureStateName)
+			if err != nil || string(body) != `{"serial":1}` {
+				t.Errorf("ReadState(original path) = %q, %v, want the unchanged state", body, err)
+			}
+
+			if otherGroupID != "" {
+				if _, _, err := f.st.ReadState(context.Background(), otherGroupID, fixtureStateName); err == nil {
+					t.Error("state became readable under another group")
+				}
+			}
+		})
+	}
+}

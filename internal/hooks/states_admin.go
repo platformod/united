@@ -43,8 +43,9 @@ func registerStatesAdminHooks(app core.App, st *store.Store) {
 // the 200 response proves the 2.7 rejection did not run.
 //
 // A submission without status is not an administration intent. Those requests
-// continue down the chain so Task 2.7 still rejects lifecycle and lock fields
-// and the default update still handles ordinary edits such as a rename.
+// continue down the chain so Task 2.7's guard rejects every other field. Names
+// are permanently reserved and a state cannot move between groups (#412), so
+// there is no ordinary edit such as a rename to delegate to the default update.
 func adminStateUpdateRequest(e *core.RecordRequestEvent, st *store.Store) error {
 	if e.Auth == nil {
 		return e.UnauthorizedError("Authentication is required.", nil)

@@ -840,8 +840,9 @@ func TestEnrichHidesFileFields(t *testing.T) {
 }
 
 // TestHookChainCallsNext proves a successful API update runs the full framework
-// chain: the request, validate, model, and enrich hooks all fire. No hook in
-// this task is terminal; the pre-existing file-download guard is the only
+// chain: the request, validate, model, and enrich hooks all fire. The body is a
+// no-op because every logical-state field is immutable through the API; no hook
+// in this task is terminal, and the pre-existing file-download guard is the only
 // deliberate replacement and is asserted in httpapi/download_test.go.
 func TestHookChainCallsNext(t *testing.T) {
 	f := newFixture(t)
@@ -854,10 +855,10 @@ func TestHookChainCallsNext(t *testing.T) {
 		Method:         http.MethodPatch,
 		URL:            "/api/collections/logical_states/records/" + record.Id,
 		Headers:        authHeaders(f),
-		Body:           strings.NewReader(`{"name":"prod-renamed"}`),
+		Body:           strings.NewReader(`{}`),
 		ExpectedStatus: http.StatusOK,
 		ExpectedContent: []string{
-			`"name":"prod-renamed"`,
+			`"name":"` + fixtureStateName + `"`,
 		},
 		ExpectedEvents: map[string]int{
 			"*":                          0,
