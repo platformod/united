@@ -19,7 +19,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/platformod/united/internal/config"
-	"github.com/platformod/united/internal/crypto"
 	"github.com/platformod/united/internal/wire"
 )
 
@@ -150,39 +149,6 @@ func resolveActor(cfg *config.Config, flagValue string) string {
 	}
 
 	return os.Getenv(actorEnv)
-}
-
-// newRekeyCommand returns the rekey subcommand. The body validates its inputs,
-// then reports that the master key rotation is not implemented yet.
-func newRekeyCommand(deps Deps) *cobra.Command {
-	var oldKey, newKey, group string
-
-	cmd := newCommand(deps, "rekey",
-		"Re-wrap group data keys and re-encrypt state under a new master key",
-		true,
-		func(_ context.Context, _ *config.Config, _ string, out, _ io.Writer) error {
-			if oldKey == "" || newKey == "" {
-				return errors.New("rekey: --old-key and --new-key are required")
-			}
-
-			if _, err := crypto.ParseMasterKey(oldKey); err != nil {
-				return fmt.Errorf("rekey: --old-key: %w", err)
-			}
-
-			if _, err := crypto.ParseMasterKey(newKey); err != nil {
-				return fmt.Errorf("rekey: --new-key: %w", err)
-			}
-
-			fmt.Fprintln(out, "rekey: not implemented yet")
-
-			return ErrNotImplemented
-		})
-
-	cmd.Flags().StringVar(&oldKey, "old-key", "", "current master key (standard base64, 32 bytes)")
-	cmd.Flags().StringVar(&newKey, "new-key", "", "replacement master key (standard base64, 32 bytes)")
-	cmd.Flags().StringVar(&group, "group", "", "limit the rekey to one group name")
-
-	return cmd
 }
 
 // newVerifyCommand returns the verify subcommand. The body reports the stored

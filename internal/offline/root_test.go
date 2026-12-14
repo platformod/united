@@ -5,7 +5,6 @@ package offline_test
 import (
 	"bytes"
 	"encoding/base64"
-	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -56,17 +55,17 @@ func TestOfflineDoesNotInitOTel(t *testing.T) {
 
 	deps := offline.Deps{App: newTestApp(t), Config: testConfig(t)}
 
-	// The skeleton rekey body reports ErrNotImplemented. Reaching it proves the
-	// shared prologue (migrations and the key gate) completed, so an OTel
-	// provider setup would have happened before that point.
+	// Reaching the rekey body proves the shared prologue (migrations and the
+	// key gate) completed, so an OTel provider setup would have happened before
+	// that point.
 	_, errOut, err := runOffline(t, deps,
 		"rekey",
 		"--old-key", testMasterKey(0),
 		"--new-key", testMasterKey(64),
 		"--actor", testActor,
 	)
-	if !errors.Is(err, offline.ErrNotImplemented) {
-		t.Fatalf("rekey error = %v, want ErrNotImplemented; stderr = %q", err, errOut)
+	if err != nil {
+		t.Fatalf("rekey error = %v, want nil; stderr = %q", err, errOut)
 	}
 
 	if got := otel.GetTracerProvider(); got != beforeTracer {
@@ -122,10 +121,15 @@ func TestOfflineWritesStdoutOnly(t *testing.T) {
 func TestOfflineRequiresActor(t *testing.T) {
 	t.Setenv("UNITED_ACTOR", "")
 
-	deps := offline.Deps{App: newTestApp(t), Config: testConfig(t)}
+	// Each successful rekey advances the stored generation, so an app cannot be
+	// reused across runs with the same configured generation.
+	newDeps := func() offline.Deps {
+		return offline.Deps{App: newTestApp(t), Config: testConfig(t)}
+	}
+
 	args := []string{"rekey", "--old-key", testMasterKey(0), "--new-key", testMasterKey(64)}
 
-	_, errOut, err := runOffline(t, deps, args...)
+	_, errOut, err := runOffline(t, newDeps(), args...)
 	if err == nil {
 		t.Fatal("rekey without an actor error = nil, want a missing-actor failure")
 	}
@@ -140,16 +144,16 @@ func TestOfflineRequiresActor(t *testing.T) {
 		}
 	}
 
-	_, _, err = runOffline(t, deps, append(args, "--actor", testActor)...)
-	if !errors.Is(err, offline.ErrNotImplemented) {
-		t.Fatalf("rekey with --actor error = %v, want ErrNotImplemented", err)
+	_, _, err = runOffline(t, newDeps(), append(args, "--actor", testActor)...)
+	if err != nil {
+		t.Fatalf("rekey with --actor error = %v, want nil", err)
 	}
 
 	t.Setenv("UNITED_ACTOR", testActorEnv)
 
-	_, _, err = runOffline(t, deps, args...)
-	if !errors.Is(err, offline.ErrNotImplemented) {
-		t.Fatalf("rekey with UNITED_ACTOR error = %v, want ErrNotImplemented", err)
+	_, _, err = runOffline(t, newDeps(), args...)
+	if err != nil {
+		t.Fatalf("rekey with UNITED_ACTOR error = %v, want nil", err)
 	}
 }
 
@@ -186,6 +190,40 @@ func TestOfflineBootstrapsMigrations(t *testing.T) {
 
 	if !strings.Contains(out, "no state versions to verify") {
 		t.Fatalf("verify stdout = %q, want the body to run after migrations", out)
+	}
+}
+
+// TestOfflineLoadsServeConfigWhenConfigNil proves the production wiring, where
+// Deps.Config is nil, loads the serve configuration from the environment and
+// passes the key gate before the body runs.
+func TestOfflineLoadsServeConfigWhenConfigNil(t *testing.T) {
+	t.Setenv("UNITED_MASTER_KEY", testMasterKey(0))
+	t.Setenv("UNITED_PB_ENCRYPTION", testPBEncryptionKey)
+	t.Setenv("UNITED_DATA_DIR", t.TempDir())
+	t.Setenv("UNITED_ACTOR", "")
+
+	app := newTestApp(t)
+
+	out, errOut, err := runOffline(t, offline.Deps{App: app}, "verify")
+	if err != nil {
+		t.Fatalf("verify error = %v; stderr = %q", err, errOut)
+	}
+
+	if !strings.Contains(out, "no state versions to verify") {
+		t.Fatalf("verify stdout = %q, want the body to run after loading config", out)
+	}
+
+	settings, err := app.FindFirstRecordByFilter("system_settings", "")
+	if err != nil {
+		t.Fatalf("load system_settings: %v", err)
+	}
+
+	if settings.GetString("key_sentinel") == "" {
+		t.Fatal("key_sentinel is empty, want the key gate to seed it from the environment")
+	}
+
+	if got := settings.GetInt("master_key_generation"); got != testMasterKeyGeneration {
+		t.Fatalf("master_key_generation = %d, want %d", got, testMasterKeyGeneration)
 	}
 }
 

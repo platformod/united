@@ -607,6 +607,35 @@ func auditStateRestorationTargetRemoved(
 	}
 }
 
+// auditMasterKeyRekeyed returns the global rekey event. It records the
+// generation transition and the operator host, never key material.
+func auditMasterKeyRekeyed(actor Actor, fromGeneration, toGeneration int, host string) auditEvent {
+	return auditEvent{
+		Type:        "master_key_rekeyed",
+		Actor:       actor,
+		SubjectType: "system_settings",
+		SubjectID:   "master_key",
+		Details: map[string]any{
+			"from_generation": fromGeneration,
+			"to_generation":   toGeneration,
+			"host":            host,
+		},
+	}
+}
+
+// auditGroupKeyRepaired returns the scoped group-key repair event. The group
+// data key is re-wrapped in place, so no generation changes.
+func auditGroupKeyRepaired(actor Actor, groupID, host string) auditEvent {
+	return auditEvent{
+		Type:        "group_key_repaired",
+		Actor:       actor,
+		SubjectType: "group",
+		SubjectID:   groupID,
+		GroupID:     groupID,
+		Details:     map[string]any{"host": host},
+	}
+}
+
 // auditGroupPurged returns the terminal group_purged event. The credential
 // username stays reserved by the retired_groups marker.
 func auditGroupPurged(actor Actor, groupID, credentialUsername string) auditEvent {
