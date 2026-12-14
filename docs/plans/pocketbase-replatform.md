@@ -1256,6 +1256,8 @@ Rules are not the whole boundary. The request hooks narrow them:
 - `users.createRule` stays `nil` in Task 1.8 and opens in Task 3.9, after SMTP and the edge rate limit exist. The self-update allowlist is `name`, `email`, `password`, and `disabled=true`. Everything else is rejected.
 - `groups.createRule` allows any authenticated user to create a group. This is an internal tool, and the edge rate limit is the abuse control.
 
+For v0.2 the table above is the whole visibility boundary. Issue #409/#416 describe broader member visibility than these rules (members listing others' pending invitations, members viewing credential metadata, roster display names, and owner-editable display names); those features are deferred and the narrower rules win (ledger ruling R34). Retention reductions audit `{from,to}` and do not require `confirm_destructive` in v0.2 because there is no warning UI (ledger ruling R33).
+
 Add the expressions as constants and test them with the real query engine. If `state_versions` cannot resolve `logical_state.group` in the rule engine, add a denormalized `group` relation to `state_versions`. Set it in the store on create and index it. Do not widen the rule.
 
 - [ ] **Step 4: Run the test to verify it passes**

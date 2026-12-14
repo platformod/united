@@ -21,6 +21,32 @@ If verification email cannot be delivered, a superuser may mark the account veri
 
 Open registration's abuse control is external. Rate-limit registration and the `auth-*` routes at the edge proxy, and enable PocketBase's built-in limiter for `/api`, which ships disabled. See [Harden a deployment](/how-to/harden-deployment/).
 
+## Change your own password
+
+A self-service password change is authenticated by the request's bearer token, so it does not require the old password. Send a patch with only the new password:
+
+```bash
+curl -sS -X PATCH http://localhost:8090/api/collections/users/records/USER_ID \
+  -H "Authorization: $USER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"password":"a-new-long-password"}'
+```
+
+The change writes `user_password_changed`. Deactivation and reactivation remain separate intents: `disabled` must be submitted alone.
+
+## Recover a lost group credential
+
+Creating a group returns its Terraform credential secret once, in the `X-United-Credential` response header. The secret is never stored in readable form and cannot be fetched again. If the header is lost, rotate the credential immediately with the write-only `rotate_credential` intent:
+
+```bash
+curl -sS -X PATCH http://localhost:8090/api/collections/terraform_credentials/records/CREDENTIAL_ID \
+  -H "Authorization: $OWNER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"rotate_credential":true}'
+```
+
+The new secret appears once in the same response header. Store it in the client's secret manager before the response is discarded.
+
 ## Deactivate an account
 
 A user may deactivate their own account, and a superuser may deactivate any account. Send a patch with `disabled` set to `true`.
@@ -79,6 +105,8 @@ curl -sS -X POST http://localhost:8090/api/collections/group_memberships/records
 
 Both requests write `owner_recovered` with the operator as the actor, not `membership_role_changed`. Recovery on an active group returns `409`; reactivate the group only after ownership is restored.
 
+Runbook: if a group was reactivated after losing its owner, suspend it again with a superuser PATCH of `{"status":"suspended"}`, recover an owner with one of the requests above, then reactivate it. Ownership cannot be recovered while the group is active.
+
 ## Read the audit trail
 
 Every lifecycle transition writes one audit event in the same transaction as the change:
@@ -88,7 +116,8 @@ Every lifecycle transition writes one audit event in the same transaction as the
 | Deactivation | `user_deactivated` |
 | Reactivation | `user_reactivated` |
 | Password change | `user_password_changed` |
+| Verification change | `user_verified_changed` |
 | Deletion | `user_deleted` |
 | Exceptional recovery | `owner_recovered` |
 
-Events carry the actor and the subject user. They never include a password, a password hash, a token key, or an email address in the details.
+Events carry the actor and a subject: the user for account events, and the group for `owner_recovered` with the recovered user in `details.user_id`. They never include a password, a password hash, a token key, or an email address in the details.
