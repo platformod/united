@@ -472,6 +472,29 @@ func auditCredentialEnabled(actor Actor, groupID, credentialID string) auditEven
 	}
 }
 
+// auditUserEvent returns one detail-free user lifecycle event.
+func auditUserEvent(eventType string, actor Actor, userID string) auditEvent {
+	return auditEvent{
+		Type:        eventType,
+		Actor:       actor,
+		SubjectType: "user",
+		SubjectID:   userID,
+	}
+}
+
+// auditOwnerRecovered returns the owner_recovered event for the exceptional
+// superuser recovery path.
+func auditOwnerRecovered(actor Actor, groupID, userID string) auditEvent {
+	return auditEvent{
+		Type:        "owner_recovered",
+		Actor:       actor,
+		SubjectType: "user",
+		SubjectID:   userID,
+		GroupID:     groupID,
+		Details:     map[string]any{"user_id": userID},
+	}
+}
+
 // auditLogicalStateReserved returns the logical_state_created event a LOCK
 // writes when it reserves a new empty lineage.
 func auditLogicalStateReserved(actor Actor, groupID, stateID, name string) auditEvent {

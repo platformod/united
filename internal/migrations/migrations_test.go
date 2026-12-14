@@ -394,7 +394,7 @@ func assertUsersExtension(t *testing.T, app core.App) {
 	assertRule(t, "users.authRule", users.AuthRule, "verified = true && disabled != true")
 	assertRule(t, "users.listRule", users.ListRule, "id = @request.auth.id")
 	assertRule(t, "users.viewRule", users.ViewRule, "id = @request.auth.id")
-	assertNilRule(t, "users.createRule", users.CreateRule)
+	assertRule(t, "users.createRule", users.CreateRule, "")
 	assertRule(t, "users.updateRule", users.UpdateRule, "id = @request.auth.id")
 	assertRule(t, "users.deleteRule", users.DeleteRule, "id = @request.auth.id")
 }

@@ -109,8 +109,12 @@ var domainRuleSets = []struct {
 	{
 		name: "users",
 		rules: ruleSet{
-			list:   types.Pointer(selfRule),
-			view:   types.Pointer(selfRule),
+			list: types.Pointer(selfRule),
+			view: types.Pointer(selfRule),
+			// Guest registration is open after Slice 3. The create handler
+			// still creates an unverified record and grants no group; every
+			// other rule stays scoped to the user's own record.
+			create: types.Pointer(""),
 			update: types.Pointer(selfRule),
 			delete: types.Pointer(selfRule),
 		},

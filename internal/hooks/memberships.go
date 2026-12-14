@@ -22,8 +22,13 @@ const (
 	createInvitationRequestID = "unitedCreateInvitationRequest"
 	acceptInvitationRequestID = "unitedAcceptInvitationRequest"
 	deleteInvitationRequestID = "unitedDeleteInvitationRequest"
+	createMembershipRequestID = "unitedCreateMembershipRequest"
 	updateMembershipRequestID = "unitedUpdateMembershipRequest"
 	deleteMembershipRequestID = "unitedDeleteMembershipRequest"
+
+	// ownerRole is the membership role that triggers the exceptional recovery
+	// path for a superuser.
+	ownerRole = "owner"
 
 	// requestIDHeader carries the caller-supplied request identifier.
 	requestIDHeader = "X-Request-ID"
@@ -61,6 +66,11 @@ func registerMembershipHooks(app core.App, st *store.Store) {
 	app.OnRecordUpdateRequest("group_memberships").Bind(&hook.Handler[*core.RecordRequestEvent]{
 		Id:   updateMembershipRequestID,
 		Func: func(e *core.RecordRequestEvent) error { return updateMembershipRequest(e, st) },
+	})
+
+	app.OnRecordCreateRequest("group_memberships").Bind(&hook.Handler[*core.RecordRequestEvent]{
+		Id:   createMembershipRequestID,
+		Func: func(e *core.RecordRequestEvent) error { return createMembershipRequest(e, st) },
 	})
 
 	app.OnRecordDeleteRequest("group_memberships").Bind(&hook.Handler[*core.RecordRequestEvent]{
@@ -189,12 +199,21 @@ func updateMembershipRequest(e *core.RecordRequestEvent, st *store.Store) error 
 		return e.BadRequestError("Membership user and group cannot change.", nil)
 	}
 
-	err := st.SetMemberRole(
-		e.Request.Context(),
-		requestActor(e),
-		e.Record.Id,
-		e.Record.GetString("role"),
-	)
+	actor := requestActor(e)
+	ctx := e.Request.Context()
+	role := e.Record.GetString("role")
+
+	// A superuser granting owner is the exceptional recovery path, which is
+	// allowed only while the group is suspended. A non-superuser owner still
+	// uses the normal governed role change.
+	var err error
+
+	if e.Auth.IsSuperuser() && role == ownerRole {
+		err = st.RecoverOwner(ctx, actor, e.Record.GetString("group"), e.Record.GetString("user"))
+	} else {
+		err = st.SetMemberRole(ctx, actor, e.Record.Id, role)
+	}
+
 	if err != nil {
 		return membershipError(e, err)
 	}
@@ -206,6 +225,43 @@ func updateMembershipRequest(e *core.RecordRequestEvent, st *store.Store) error 
 
 	if err := apis.EnrichRecord(e.RequestEvent, record); err != nil {
 		return e.InternalServerError("Updated membership could not be enriched.", nil)
+	}
+
+	return e.JSON(http.StatusOK, record)
+}
+
+// createMembershipRequest handles the superuser owner-recovery create path.
+//
+// It replaces the default create only when a superuser adds an owner, which
+// the store allows only while the group is suspended. Every other create calls
+// e.Next() so the collection rules still decide it.
+func createMembershipRequest(e *core.RecordRequestEvent, st *store.Store) error {
+	if e.Auth == nil {
+		return e.UnauthorizedError("Authentication is required.", nil)
+	}
+
+	if !e.Auth.IsSuperuser() || e.Record.GetString("role") != ownerRole {
+		return e.Next()
+	}
+
+	groupID := e.Record.GetString("group")
+	userID := e.Record.GetString("user")
+
+	if err := st.RecoverOwner(e.Request.Context(), requestActor(e), groupID, userID); err != nil {
+		return membershipError(e, err)
+	}
+
+	record, err := e.App.FindFirstRecordByFilter(
+		"group_memberships",
+		"group = {:group} && user = {:user}",
+		dbx.Params{"group": groupID, "user": userID},
+	)
+	if err != nil {
+		return e.InternalServerError("Created membership could not be loaded.", nil)
+	}
+
+	if err := apis.EnrichRecord(e.RequestEvent, record); err != nil {
+		return e.InternalServerError("Created membership could not be enriched.", nil)
 	}
 
 	return e.JSON(http.StatusOK, record)
@@ -293,6 +349,8 @@ type membershipAPIError struct {
 var membershipAPIErrors = []membershipAPIError{
 	{store.ErrFinalOwner, http.StatusConflict, "The group must keep at least one active owner."},
 	{store.ErrForbidden, http.StatusForbidden, "You are not allowed to manage this group's memberships."},
+	{store.ErrGroupNotFound, http.StatusNotFound, "Group not found."},
+	{store.ErrConflict, http.StatusConflict, "Ownership can be recovered only while the group is suspended."},
 	{store.ErrInvitationNotFound, http.StatusNotFound, "Invitation not found."},
 	{store.ErrInvitationExpired, http.StatusGone, "Invitation has expired."},
 	{store.ErrMembershipNotFound, http.StatusNotFound, "Membership not found."},

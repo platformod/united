@@ -556,16 +556,22 @@ var governedRequestHandlerIDs = struct {
 	createInvitation string
 	acceptInvitation string
 	deleteInvitation string
+	createMembership string
 	updateMembership string
 	deleteMembership string
 	updateGroup      string
+	updateUser       string
+	deleteUser       string
 }{
 	createInvitation: "unitedCreateInvitationRequest",
 	acceptInvitation: "unitedAcceptInvitationRequest",
 	deleteInvitation: "unitedDeleteInvitationRequest",
+	createMembership: "unitedCreateMembershipRequest",
 	updateMembership: "unitedUpdateMembershipRequest",
 	deleteMembership: "unitedDeleteMembershipRequest",
 	updateGroup:      "unitedUpdateGroupRequest",
+	updateUser:       "unitedUpdateUserRequest",
+	deleteUser:       "unitedDeleteUserRequest",
 }
 
 func (fx *rulesFixture) runOne(t *testing.T, name string, tc ruleCase, method, path string) {
@@ -600,15 +606,20 @@ func (fx *rulesFixture) runOne(t *testing.T, name string, tc ruleCase, method, p
 			TestAppFactory:        func(testing.TB) *pbtests.TestApp { return fx.newApp(t) },
 			DisableTestAppCleanup: true,
 			BeforeTestFunc: func(_ testing.TB, app *pbtests.TestApp, _ *core.ServeEvent) {
-				app.OnRecordCreateRequest().Unbind(governedRequestHandlerIDs.createInvitation)
+				app.OnRecordCreateRequest().Unbind(
+					governedRequestHandlerIDs.createInvitation,
+					governedRequestHandlerIDs.createMembership,
+				)
 				app.OnRecordUpdateRequest().Unbind(
 					governedRequestHandlerIDs.acceptInvitation,
 					governedRequestHandlerIDs.updateMembership,
 					governedRequestHandlerIDs.updateGroup,
+					governedRequestHandlerIDs.updateUser,
 				)
 				app.OnRecordDeleteRequest().Unbind(
 					governedRequestHandlerIDs.deleteInvitation,
 					governedRequestHandlerIDs.deleteMembership,
+					governedRequestHandlerIDs.deleteUser,
 				)
 			},
 		}
@@ -1196,12 +1207,13 @@ func (fx *rulesFixture) userCases() []ruleCase {
 		// A signed-in user cannot read another user's record.
 		{actionView, principalMember, ownerID, nil, viewDenied()},
 
-		{actionCreate, principalAnonymous, "", create, forbidden()},
-		{actionCreate, principalNonMember, "", create, forbidden()},
-		{actionCreate, principalMember, "", create, forbidden()},
-		{actionCreate, principalMemberBoth, "", create, forbidden()},
-		{actionCreate, principalOwner, "", create, forbidden()},
-		{actionCreate, principalCrossOwner, "", create, forbidden()},
+		// Guest registration is open after Slice 3.
+		{actionCreate, principalAnonymous, "", create, allow(actionCreate)},
+		{actionCreate, principalNonMember, "", create, allow(actionCreate)},
+		{actionCreate, principalMember, "", create, allow(actionCreate)},
+		{actionCreate, principalMemberBoth, "", create, allow(actionCreate)},
+		{actionCreate, principalOwner, "", create, allow(actionCreate)},
+		{actionCreate, principalCrossOwner, "", create, allow(actionCreate)},
 		{actionCreate, principalSuperuser, "", create, allow(actionCreate)},
 
 		{actionUpdate, principalAnonymous, ownerID, emptyBody(), updateDenied()},
@@ -1386,7 +1398,9 @@ func documentedRules() map[string]documentedRuleSet {
 		"retired_groups":  {},
 		"system_settings": {},
 		"users": {
-			list: self, view: self, update: self, delete: self,
+			// Guest registration is open after Slice 3; the create handler
+			// still creates an unverified record and grants no group.
+			list: self, view: self, create: types.Pointer(""), update: self, delete: self,
 		},
 	}
 }

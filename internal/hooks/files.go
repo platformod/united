@@ -33,6 +33,7 @@ func Register(app core.App, st *store.Store, logger *slog.Logger) {
 	registerGroupLifecycleHooks(app, st)
 	registerMembershipHooks(app, st)
 	registerCredentialHooks(app, st)
+	registerUserHooks(app, st, logger)
 	registerLogMirror(app, logger)
 
 	app.OnFileDownloadRequest().Bind(&hook.Handler[*core.FileDownloadRequestEvent]{
