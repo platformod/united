@@ -19,6 +19,7 @@ Before structural work, read [`docs/plans/pocketbase-replatform.md`](docs/plans/
 - `internal/store/` — PocketBase adapter for credentials, groups, encrypted state versions, tombstones, lock leases, audit events, and owner access checks.
 - `internal/httpapi/` — Terraform `/state` contract handlers, Basic Auth, the owner `/download` route, error mapping, and the exact `423` lock payload.
 - `internal/hooks/` — record validators, request guards, enrichment, and the terminal direct-file-download denial.
+- `internal/jobs/` — scheduled maintenance. A per-job single-flight `Guard` makes each job skip rather than overlap, `Register` adds stable cron entries for retention cleanup and group purge, orphan reconciliation, and the state integrity scan, and schedules one one-shot integrity run shortly after serve.
 - `internal/migrations/` — hand-written PocketBase domain schema and migration tests.
 - `tests/integration/` — migrated PocketBase test-app harness used by the store and HTTP suites.
 - `tests/` — Terraform end-to-end harness. `make -C tests` builds the binary, starts a disposable server, runs the client lifecycle and local-to-HTTP backend migration tests, and drives the lock, method, and size matrix plus force-unlock. Generated state, credentials, and logs stay in git-ignored `tests/.work/`.
