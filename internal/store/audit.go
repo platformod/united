@@ -123,8 +123,12 @@ var auditCatalog = map[string]auditSchema{
 	"user_deactivated":      {},
 	"user_reactivated":      {},
 	"user_password_changed": {},
-	"user_mfa_changed":      {},
-	"user_deleted":          {},
+	"user_verified_changed": {shapes: []detailsShape{{
+		"from": {kind: detailBool, required: true},
+		"to":   {kind: detailBool, required: true},
+	}}},
+	"user_mfa_changed": {},
+	"user_deleted":     {},
 }
 
 // statusChangeShape is the shared {from, to} string pair used by group status,
@@ -483,15 +487,28 @@ func auditUserEvent(eventType string, actor Actor, userID string) auditEvent {
 }
 
 // auditOwnerRecovered returns the owner_recovered event for the exceptional
-// superuser recovery path.
+// superuser recovery path. The group is the subject and the recovered user is
+// carried in details (ADR 0003).
 func auditOwnerRecovered(actor Actor, groupID, userID string) auditEvent {
 	return auditEvent{
 		Type:        "owner_recovered",
 		Actor:       actor,
-		SubjectType: "user",
-		SubjectID:   userID,
+		SubjectType: "group",
+		SubjectID:   groupID,
 		GroupID:     groupID,
 		Details:     map[string]any{"user_id": userID},
+	}
+}
+
+// auditUserVerifiedChanged returns the user_verified_changed event for a
+// superuser verification flip.
+func auditUserVerifiedChanged(actor Actor, userID string, from, to bool) auditEvent {
+	return auditEvent{
+		Type:        "user_verified_changed",
+		Actor:       actor,
+		SubjectType: "user",
+		SubjectID:   userID,
+		Details:     map[string]any{"from": from, "to": to},
 	}
 }
 

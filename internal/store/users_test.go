@@ -184,11 +184,11 @@ func TestUserLifecycleAudit(t *testing.T) {
 
 	events := auditByType(t, f)
 
-	assertLifecycleEvent(t, events, "user_deactivated", "superuser", superActor.ID, victim.Id, "")
-	assertLifecycleEvent(t, events, "user_reactivated", "superuser", superActor.ID, victim.Id, "")
-	assertLifecycleEvent(t, events, "user_password_changed", "user", victim.Id, victim.Id, "")
-	assertLifecycleEvent(t, events, "owner_recovered", "superuser", superActor.ID, victim.Id, recovered.ID)
-	assertLifecycleEvent(t, events, "user_deleted", "superuser", superActor.ID, victim.Id, "")
+	assertLifecycleEvent(t, events, "user_deactivated", "superuser", superActor.ID, "user", victim.Id, "")
+	assertLifecycleEvent(t, events, "user_reactivated", "superuser", superActor.ID, "user", victim.Id, "")
+	assertLifecycleEvent(t, events, "user_password_changed", "user", victim.Id, "user", victim.Id, "")
+	assertLifecycleEvent(t, events, "owner_recovered", "superuser", superActor.ID, "group", recovered.ID, recovered.ID)
+	assertLifecycleEvent(t, events, "user_deleted", "superuser", superActor.ID, "user", victim.Id, "")
 
 	if records := events["membership_role_changed"]; len(records) != 0 {
 		t.Errorf("membership_role_changed events = %d, want 0 for exceptional recovery", len(records))
@@ -210,7 +210,7 @@ func TestUserLifecycleAudit(t *testing.T) {
 func assertLifecycleEvent(
 	t *testing.T,
 	events map[string][]*core.Record,
-	eventType, actorType, actorID, subjectID, groupID string,
+	eventType, actorType, actorID, subjectType, subjectID, groupID string,
 ) {
 	t.Helper()
 
@@ -229,8 +229,8 @@ func assertLifecycleEvent(
 		t.Errorf("%s actor_id = %q, want %q", eventType, got, actorID)
 	}
 
-	if got := record.GetString("subject_type"); got != "user" {
-		t.Errorf("%s subject_type = %q, want user", eventType, got)
+	if got := record.GetString("subject_type"); got != subjectType {
+		t.Errorf("%s subject_type = %q, want %q", eventType, got, subjectType)
 	}
 
 	if got := record.GetString("subject_id"); got != subjectID {
@@ -307,5 +307,62 @@ func TestReactivationAndRecoveryRejectWrongActors(t *testing.T) {
 		dbx.Params{"group": group.ID, "user": victim.Id},
 	); err == nil {
 		t.Fatal("a rejected recovery created a membership")
+	}
+}
+
+// TestSetUserVerifiedAudited proves the superuser verification flip writes
+// exactly one catalogued event with the actor and user subject and no secret,
+// and that a repeated no-op writes no second event.
+//
+//nolint:cyclop // The envelope, detail, and no-op checks read as one audit proof.
+func TestSetUserVerifiedAudited(t *testing.T) {
+	f := newFixture(t)
+
+	target := createUser(t, f.app, "verified-target@example.test")
+	superActor := store.Actor{Type: "superuser", ID: "root", RequestID: "req-super"}
+	ctx := context.Background()
+
+	if err := f.store.SetUserVerified(ctx, superActor, target.Id, false); err != nil {
+		t.Fatalf("SetUserVerified(false) error = %v", err)
+	}
+
+	events := auditByType(t, f)["user_verified_changed"]
+	if len(events) != 1 {
+		t.Fatalf("user_verified_changed events = %d, want 1", len(events))
+	}
+
+	event := events[0]
+
+	for field, want := range map[string]string{
+		"actor_type":   "superuser",
+		"actor_id":     superActor.ID,
+		"subject_type": "user",
+		"subject_id":   target.Id,
+	} {
+		if got := event.GetString(field); got != want {
+			t.Errorf("user_verified_changed %s = %q, want %q", field, got, want)
+		}
+	}
+
+	details := event.GetString("details")
+
+	for _, want := range []string{`"from":true`, `"to":false`} {
+		if !strings.Contains(details, want) {
+			t.Errorf("user_verified_changed details = %q, want %s", details, want)
+		}
+	}
+
+	for _, secret := range []string{"tokenKey", "$2a$", "$2b$", "password", "secret"} {
+		if strings.Contains(details, secret) {
+			t.Errorf("user_verified_changed details contain a prohibited value")
+		}
+	}
+
+	if err := f.store.SetUserVerified(ctx, superActor, target.Id, false); err != nil {
+		t.Fatalf("SetUserVerified(false) no-op error = %v", err)
+	}
+
+	if got := len(auditByType(t, f)["user_verified_changed"]); got != 1 {
+		t.Errorf("user_verified_changed events after a no-op = %d, want 1", got)
 	}
 }

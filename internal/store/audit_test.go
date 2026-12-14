@@ -60,6 +60,7 @@ var auditCatalogEventTypes = []string{
 	"user_deactivated",
 	"user_reactivated",
 	"user_password_changed",
+	"user_verified_changed",
 	"user_mfa_changed",
 	"user_deleted",
 }
@@ -106,6 +107,7 @@ var auditCatalogSampleDetails = map[string]map[string]any{
 	"user_deactivated":      nil,
 	"user_reactivated":      nil,
 	"user_password_changed": nil,
+	"user_verified_changed": {"from": true, "to": false},
 	"user_mfa_changed":      nil,
 	"user_deleted":          nil,
 }
@@ -131,6 +133,7 @@ var auditProducerEventTypes = []string{
 	"state_version_published",
 	"state_tombstoned",
 	"state_restored",
+	"user_verified_changed",
 }
 
 // TestAuditCatalogComplete proves the catalog contains every #420 event type
@@ -682,6 +685,10 @@ func exerciseAuditProducers(t *testing.T, f *auditProducerFixture) {
 
 	if err := f.store.SetLeaseOverride(ctx, owner, f.group.ID, "10m"); err != nil {
 		t.Fatalf("SetLeaseOverride() error = %v", err)
+	}
+
+	if err := f.store.SetUserVerified(ctx, superuser, f.leaverID, false); err != nil {
+		t.Fatalf("SetUserVerified() error = %v", err)
 	}
 
 	invitation, err := f.store.Invite(ctx, owner, f.group.ID, f.inviteeID)

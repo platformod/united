@@ -181,7 +181,8 @@ func (s *Store) UpdateUserProfile(
 
 // SetUserVerified marks a user verified or unverified. Only a superuser may
 // call it, which is the operator recovery step when delivery cannot complete
-// the normal verification flow.
+// the normal verification flow. The change and its user_verified_changed audit
+// event share one transaction; a same-value request is a no-op.
 func (s *Store) SetUserVerified(ctx context.Context, actor Actor, userID string, verified bool) error {
 	if actor.Type != "superuser" {
 		return fmt.Errorf("store: set user verified: %w", ErrForbidden)
@@ -197,13 +198,15 @@ func (s *Store) SetUserVerified(ctx context.Context, actor Actor, userID string,
 			return nil
 		}
 
+		from := user.Verified()
+
 		user.SetVerified(verified)
 
 		if err := txApp.Save(user); err != nil {
 			return fmt.Errorf("store: set user verified: %w", err)
 		}
 
-		return nil
+		return s.writeAudit(txApp, auditUserVerifiedChanged(actor, userID, from, verified))
 	}); err != nil {
 		return err
 	}
