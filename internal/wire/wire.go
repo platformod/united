@@ -18,6 +18,7 @@ import (
 	"github.com/platformod/united/internal/crypto"
 	"github.com/platformod/united/internal/hooks"
 	"github.com/platformod/united/internal/httpapi"
+	"github.com/platformod/united/internal/jobs"
 	_ "github.com/platformod/united/internal/migrations" // register domain migrations
 	"github.com/platformod/united/internal/state"
 	"github.com/platformod/united/internal/store"
@@ -84,7 +85,22 @@ func Register(app core.App, deps Deps) error {
 			Config:   deps.Config,
 		})
 
+		jobs.Register(se.App, jobs.Deps{
+			App:    se.App,
+			Logger: deps.Logger,
+			Clock:  clock,
+			Config: deps.Config,
+		})
+
 		return se.Next()
+	})
+
+	app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
+		// Cancel scheduled work first so an in-flight job stops before the
+		// telemetry flush below.
+		jobs.Shutdown()
+
+		return te.Next()
 	})
 
 	app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
