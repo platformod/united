@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # Restore drill for United's PocketBase data. It restores a backup artifact into
-# a disposable data directory, starts united serve with the escrowed keys, waits
-# for /api/health, runs the full-history verifier, and stops the server. Every
-# non-zero exit fails the drill.
+# a disposable data directory, creates a drill superuser and a harness group
+# offline in that copy, starts united serve with the escrowed keys, runs the
+# full Terraform harness against the restored instance in external mode, stops
+# the server, and runs the full-history verifier. Every non-zero exit fails the
+# drill.
 #
 # Prerequisites. Neither secret is stored inside a backup; both come from the
 # operator's secret manager:
@@ -35,6 +37,15 @@
 #       document from the restored server with Basic Auth. The name defaults
 #       to DRILL_STATE_NAME (drill). The full Terraform harness remains the
 #       release gate; this read only proves the restored server serves state.
+#   DRILL_HARNESS_GROUP group created offline for the harness (default
+#                       drill-harness; the artifact's own groups are untouched)
+#   DRILL_HARNESS_WORK  harness work dir, relative to tests/ (default
+#                       .work/restore-drill/harness-<mode>)
+#   DRILL_SUPERUSER_EMAIL, DRILL_SUPERUSER_PASSWORD
+#                       drill superuser for the lock-matrix expiry assertion
+#                       (default a random local superuser)
+#   TF                  Terraform client for the harness (default terraform;
+#                       TF=tofu runs the OpenTofu path)
 #   DRILL_PORT          first port to try (default 18091, 10 consecutive ports)
 #   DRILL_WORK          work directory (default tests/.work/restore-drill)
 #   DRILL_KEEP=1        keep the work directory after a successful run
@@ -51,6 +62,10 @@
 # each into a fresh directory, and proves the pairing checks reject a marker
 # mismatch and a timestamp divergence. It generates disposable keys when the
 # escrowed ones are absent; a normal run always requires the escrowed keys.
+#
+# The drill needs terraform (or TF=tofu) and jq for the harness. The harness
+# group and superuser live only in the disposable restored copy; the artifact is
+# never modified.
 #
 # The output is plain and line-oriented. It never prints a key, a credential,
 # state bytes, or a digest.
@@ -82,6 +97,15 @@ mtime() {
 		stat -f %m "$1"
 	else
 		stat -c %Y "$1"
+	fi
+}
+
+# random_hex prints 32 hex characters from the system random source.
+random_hex() {
+	if command -v openssl >/dev/null 2>&1; then
+		openssl rand -hex 16
+	else
+		od -An -N16 -tx1 /dev/urandom | tr -d ' \n'
 	fi
 }
 
@@ -168,6 +192,7 @@ start_server() {
 
 		if wait_health "http://127.0.0.1:$port"; then
 			BASE_URL="http://127.0.0.1:$port"
+			export BASE_URL
 			return 0
 		fi
 
@@ -249,9 +274,9 @@ pairing_check() {
 	return 0
 }
 
-# run_verify runs the offline full-history verifier against a stopped-write
-# data directory and fails on any non-zero exit. Only the summary lines are
-# printed; the verifier never prints bytes, keys, or digests.
+# run_verify runs the offline full-history verifier after the restored server
+# stops, and fails on any non-zero exit. Only the summary lines are printed; the
+# verifier never prints bytes, keys, or digests.
 run_verify() {
 	datadir=$1
 
@@ -301,8 +326,60 @@ state_read() {
 	fi
 }
 
-# run_drill restores one artifact mode into a fresh data directory, proves the
-# restore, and records the mode and pairing result.
+# seed_restored creates a drill superuser and one harness group with its
+# Terraform credential, offline, against the restored data directory. The
+# restored copy is disposable, so the artifact's own groups and credentials are
+# never used or changed.
+seed_restored() {
+	datadir=$1
+
+	MATRIX_SUPERUSER_EMAIL=${DRILL_SUPERUSER_EMAIL:-drill-superuser@united.local}
+	MATRIX_SUPERUSER_PASSWORD=${DRILL_SUPERUSER_PASSWORD:-$(random_hex)}
+	export MATRIX_SUPERUSER_EMAIL MATRIX_SUPERUSER_PASSWORD
+
+	if ! UNITED_DATA_DIR="$datadir" "$BIN" superuser upsert \
+		"$MATRIX_SUPERUSER_EMAIL" "$MATRIX_SUPERUSER_PASSWORD" >/dev/null; then
+		fail "could not create the drill superuser in the restored data directory"
+	fi
+
+	if ! seed_output=$(DEV=true UNITED_DATA_DIR="$datadir" "$BIN" dev-seed \
+		--group "${DRILL_HARNESS_GROUP:-drill-harness}"); then
+		fail "could not seed the harness group in the restored data directory"
+	fi
+
+	MATRIX_GROUP_ID=$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_GROUP_ID=//p')
+	TF_HTTP_USERNAME=$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_USERNAME=//p')
+	TF_HTTP_PASSWORD=$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_PASSWORD=//p')
+
+	[ -n "$MATRIX_GROUP_ID" ] || fail "dev-seed did not print a group id"
+	[ -n "$TF_HTTP_USERNAME" ] || fail "dev-seed did not print a username"
+	[ -n "$TF_HTTP_PASSWORD" ] || fail "dev-seed did not print a credential"
+
+	export MATRIX_GROUP_ID TF_HTTP_USERNAME TF_HTTP_PASSWORD
+
+	say "seed: created the drill superuser and harness group $MATRIX_GROUP_ID"
+}
+
+# run_harness runs the full Terraform harness against the restored server in
+# external mode. The harness never starts, seeds, or stops a server itself.
+run_harness() {
+	mode=$1
+
+	say "harness: full Terraform harness against the restored instance"
+
+	if ! (
+		cd "$REPO_ROOT"
+		EXTERNAL=1 WORK="${DRILL_HARNESS_WORK:-.work/restore-drill/harness-$mode}" \
+			make -C tests external
+	); then
+		fail "the Terraform harness failed against the restored instance"
+	fi
+
+	say "harness: pass"
+}
+
+# run_drill restores one artifact mode into a fresh data directory, seeds the
+# harness group offline, runs the harness, and records the mode and result.
 run_drill() {
 	mode=$1
 	source=$2
@@ -333,14 +410,20 @@ run_drill() {
 		;;
 	esac
 
+	seed_restored "$restored"
+
 	start_server "$restored" "$WORK/serve-$mode.log"
 	say "listen: $BASE_URL"
 	say "health: ok"
 
-	run_verify "$restored"
 	state_read
+	run_harness "$mode"
 
 	stop_server
+
+	# verify runs after the server stops so both processes never open the same
+	# SQLite data directory at once.
+	run_verify "$restored"
 
 	say "result: pass ($mode)"
 }
@@ -447,6 +530,15 @@ self_test() {
 	fi
 
 	say "pairing check: correctly refused mismatched markers"
+
+	# Reject a marker value that does not match an explicit DRILL_SNAPSHOT_ID.
+	DRILL_SNAPSHOT_ID="drill-does-not-match"
+	export DRILL_SNAPSHOT_ID
+	if (pairing_check "$db_snapshot" "$storage_snapshot" >/dev/null 2>&1); then
+		fail "the pairing check accepted a DRILL_SNAPSHOT_ID that does not match the markers"
+	fi
+	unset DRILL_SNAPSHOT_ID
+	say "pairing check: correctly refused a mismatched DRILL_SNAPSHOT_ID"
 
 	# Reject snapshots whose timestamps diverge beyond the tolerance.
 	timed_db="$WORK/neg-time-db"

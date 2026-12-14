@@ -14,7 +14,7 @@ import (
 func TestDevSeedRefusesWithoutDev(t *testing.T) {
 	t.Setenv(devSeedEnv, "")
 
-	err := runDevSeed(context.Background(), &bytes.Buffer{}, nil)
+	err := runDevSeed(context.Background(), &bytes.Buffer{}, nil, devSeedGroup)
 	if err == nil {
 		t.Fatal("runDevSeed() error = nil, want a DEV guard failure")
 	}

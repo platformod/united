@@ -2,9 +2,20 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # End-to-end Terraform harness for United's HTTP state backend. It builds
-# nothing itself: the Makefile's test target builds the binary first. Every
-# generated artifact (data directory, backend config, state archives, logs,
-# .terraform) lives under WORK, which is git-ignored.
+# nothing itself. Every generated artifact (backend config, state archives,
+# logs, .terraform) lives under WORK, which is git-ignored.
+#
+# Two modes:
+#
+#   Default: creates fresh secrets and a disposable data directory, starts
+#   united serve, seeds a group, runs the full harness, and stops the server.
+#
+#   EXTERNAL=1: runs the same harness against an already-running server. The
+#   caller must supply BASE_URL, MATRIX_GROUP_ID, TF_HTTP_USERNAME, and
+#   TF_HTTP_PASSWORD. MATRIX_SUPERUSER_EMAIL and MATRIX_SUPERUSER_PASSWORD keep
+#   the same-ID replay expiry assertion; without them, only that assertion is
+#   skipped with a log line. External mode generates no secrets, creates no data
+#   directory, seeds nothing, and never starts or kills a server.
 
 set -euo pipefail
 
@@ -14,27 +25,11 @@ TF="${TF:-terraform}"
 PORT="${PORT:-18090}"
 WORK="${WORK:-.work}"
 BIN="${BIN:-../dist/united}"
-BASE_URL="http://127.0.0.1:${PORT}"
+EXTERNAL="${EXTERNAL:-0}"
 WORK_DIR="$PWD/$WORK"
-
-export BASE_URL WORK_DIR
 
 export TF_IN_AUTOMATION=1
 export CHECKPOINT_DISABLE=1
-
-# Fresh independent secrets and a disposable data directory on every run.
-export UNITED_MASTER_KEY="$(openssl rand -base64 32)"
-export UNITED_PB_ENCRYPTION="$(openssl rand -hex 16)"
-export UNITED_DATA_DIR="$WORK_DIR/pb_data"
-export UNITED_LISTEN_ADDR="127.0.0.1:${PORT}"
-
-rm -rf "$WORK_DIR"
-mkdir -p "$WORK_DIR"
-
-# The lock matrix reads lock_expires_at through the superuser API to prove a
-# same-ID replay does not extend the lease.
-export MATRIX_SUPERUSER_EMAIL="matrix@united.local"
-export MATRIX_SUPERUSER_PASSWORD="$(openssl rand -hex 16)"
 
 say() { printf '\n== %s ==\n' "$*"; }
 fail() {
@@ -78,25 +73,19 @@ plan_has_changes() {
 	fi
 }
 
-say "build check"
-[ -x "$BIN" ] || fail "$BIN is missing; run make -C tests test (it builds first)"
+server_pid=""
 
-say "create the matrix superuser"
-"$BIN" superuser upsert "$MATRIX_SUPERUSER_EMAIL" "$MATRIX_SUPERUSER_PASSWORD" >/dev/null
-
-say "start united serve"
-"$BIN" serve >"$WORK_DIR/united.log" 2>&1 &
-server_pid=$!
-
+# cleanup stops the harness-owned server, if any. External mode never starts
+# one, so cleanup is a no-op there.
 cleanup() {
 	local status=$?
 
-	if kill -0 "$server_pid" 2>/dev/null; then
+	if [ -n "$server_pid" ] && kill -0 "$server_pid" 2>/dev/null; then
 		kill "$server_pid" 2>/dev/null || true
 		wait "$server_pid" 2>/dev/null || true
 	fi
 
-	if [ "$status" -ne 0 ]; then
+	if [ "$status" -ne 0 ] && [ -n "$server_pid" ] && [ -f "$WORK_DIR/united.log" ]; then
 		printf '\n--- united.log (tail) ---\n' >&2
 		tail -n 40 "$WORK_DIR/united.log" >&2 || true
 	fi
@@ -104,6 +93,46 @@ cleanup() {
 	exit "$status"
 }
 trap cleanup EXIT
+
+if [ "$EXTERNAL" = "1" ]; then
+	# Explicit checks keep the exit status: a ${var:?} expansion error runs the
+	# EXIT trap with status 0 under bash.
+	[ -n "${BASE_URL:-}" ] || fail "BASE_URL is required when EXTERNAL=1"
+	[ -n "${MATRIX_GROUP_ID:-}" ] || fail "MATRIX_GROUP_ID is required when EXTERNAL=1"
+	[ -n "${TF_HTTP_USERNAME:-}" ] || fail "TF_HTTP_USERNAME is required when EXTERNAL=1"
+	[ -n "${TF_HTTP_PASSWORD:-}" ] || fail "TF_HTTP_PASSWORD is required when EXTERNAL=1"
+	export BASE_URL WORK_DIR MATRIX_GROUP_ID TF_HTTP_USERNAME TF_HTTP_PASSWORD
+
+	mkdir -p "$WORK_DIR"
+	say "external mode: $BASE_URL (group $MATRIX_GROUP_ID)"
+else
+	BASE_URL="http://127.0.0.1:${PORT}"
+	export BASE_URL WORK_DIR
+
+	# Fresh independent secrets and a disposable data directory on every run.
+	export UNITED_MASTER_KEY="$(openssl rand -base64 32)"
+	export UNITED_PB_ENCRYPTION="$(openssl rand -hex 16)"
+	export UNITED_DATA_DIR="$WORK_DIR/pb_data"
+	export UNITED_LISTEN_ADDR="127.0.0.1:${PORT}"
+
+	rm -rf "$WORK_DIR"
+	mkdir -p "$WORK_DIR"
+
+	# The lock matrix reads lock_expires_at through the superuser API to prove a
+	# same-ID replay does not extend the lease.
+	export MATRIX_SUPERUSER_EMAIL="matrix@united.local"
+	export MATRIX_SUPERUSER_PASSWORD="$(openssl rand -hex 16)"
+
+	say "build check"
+	[ -x "$BIN" ] || fail "$BIN is missing; run make -C tests test (it builds first)"
+
+	say "create the matrix superuser"
+	"$BIN" superuser upsert "$MATRIX_SUPERUSER_EMAIL" "$MATRIX_SUPERUSER_PASSWORD" >/dev/null
+
+	say "start united serve"
+	"$BIN" serve >"$WORK_DIR/united.log" 2>&1 &
+	server_pid=$!
+fi
 
 for _ in $(seq 1 60); do
 	if curl -fsS "$BASE_URL/api/health" >/dev/null 2>&1; then
@@ -113,21 +142,23 @@ for _ in $(seq 1 60); do
 done
 curl -fsS "$BASE_URL/api/health" >/dev/null || fail "server did not become healthy"
 
-say "seed the group ($TF)"
-seed_output="$(DEV=true "$BIN" dev-seed)"
+if [ "$EXTERNAL" != "1" ]; then
+	say "seed the group ($TF)"
+	seed_output="$(DEV=true "$BIN" dev-seed)"
 
-MATRIX_GROUP_ID="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_GROUP_ID=//p')"
-TF_HTTP_USERNAME="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_USERNAME=//p')"
-TF_HTTP_PASSWORD="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_PASSWORD=//p')"
+	MATRIX_GROUP_ID="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_GROUP_ID=//p')"
+	TF_HTTP_USERNAME="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_USERNAME=//p')"
+	TF_HTTP_PASSWORD="$(printf '%s\n' "$seed_output" | sed -n 's/^UNITED_PASSWORD=//p')"
 
-[ -n "$MATRIX_GROUP_ID" ] || fail "dev-seed did not print UNITED_GROUP_ID"
-[ -n "$TF_HTTP_USERNAME" ] || fail "dev-seed did not print UNITED_USERNAME"
-[ -n "$TF_HTTP_PASSWORD" ] || fail "dev-seed did not print UNITED_PASSWORD"
+	[ -n "$MATRIX_GROUP_ID" ] || fail "dev-seed did not print UNITED_GROUP_ID"
+	[ -n "$TF_HTTP_USERNAME" ] || fail "dev-seed did not print UNITED_USERNAME"
+	[ -n "$TF_HTTP_PASSWORD" ] || fail "dev-seed did not print UNITED_PASSWORD"
 
-# Never echo the one-time credential into logs or CI output.
-printf 'seeded group %s\n' "$MATRIX_GROUP_ID"
+	# Never echo the one-time credential into logs or CI output.
+	printf 'seeded group %s\n' "$MATRIX_GROUP_ID"
 
-export MATRIX_GROUP_ID TF_HTTP_USERNAME TF_HTTP_PASSWORD
+	export MATRIX_GROUP_ID TF_HTTP_USERNAME TF_HTTP_PASSWORD
+fi
 
 TF_DIR="$WORK_DIR/tf"
 mkdir -p "$TF_DIR"
