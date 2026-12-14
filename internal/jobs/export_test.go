@@ -65,3 +65,15 @@ func SetOrphanBeforeDeleteForTest(hook func(key string)) func() {
 		orphanBeforeDelete = previous
 	}
 }
+
+// SetOrphanAfterCommittedSetForTest installs a hook that runs after the
+// committed-key set is built and before candidates are selected. A nil hook
+// clears it.
+func SetOrphanAfterCommittedSetForTest(hook func()) func() {
+	previous := orphanAfterCommittedSet
+	orphanAfterCommittedSet = hook
+
+	return func() {
+		orphanAfterCommittedSet = previous
+	}
+}

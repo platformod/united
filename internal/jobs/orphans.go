@@ -28,6 +28,7 @@ const (
 // scanOutcomes are the registry's declared outcomes for united.orphan_scan.run.
 const (
 	orphanOutcomeSuccess = "success"
+	orphanOutcomePartial = "partial"
 	orphanOutcomeBraked  = "braked"
 	orphanOutcomeFailed  = "failed"
 )
@@ -52,15 +53,20 @@ var (
 	// uncommitted candidate and immediately before its delete. It is nil in
 	// production.
 	orphanBeforeDelete func(key string)
+	// orphanAfterCommittedSet is a test seam. It runs after the committed-key
+	// set is built and before candidates are selected. It is nil in production.
+	orphanAfterCommittedSet func()
 )
 
 // orphanScanResult carries one run's counters into its events.
 type orphanScanResult struct {
-	listed     int
-	candidates int
-	deleted    int
-	failed     int
-	braked     bool
+	listed      int
+	candidates  int
+	deleted     int
+	skipped     int
+	failed      int
+	braked      bool
+	interrupted bool
 }
 
 // outcome classifies the run from its counters and brake state.
@@ -70,6 +76,8 @@ func (r orphanScanResult) outcome() string {
 		return orphanOutcomeFailed
 	case r.braked:
 		return orphanOutcomeBraked
+	case r.interrupted:
+		return orphanOutcomePartial
 	default:
 		return orphanOutcomeSuccess
 	}
@@ -94,13 +102,18 @@ func RunOrphanReconciliation(ctx context.Context, deps Deps, force bool) {
 		ctx = guard.Context()
 	}
 
-	if deps.App == nil {
-		return
-	}
-
 	logger := deps.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+
+	if deps.App == nil {
+		logger.LogAttrs(ctx, slog.LevelError,
+			"orphan reconciliation skipped: app dependency is missing",
+			slog.String("job", orphanReconciliationID),
+		)
+
+		return
 	}
 
 	start := time.Now()
@@ -114,6 +127,7 @@ func RunOrphanReconciliation(ctx context.Context, deps Deps, force bool) {
 		slog.Int("united.count.listed", result.listed),
 		slog.Int("united.count.candidates", result.candidates),
 		slog.Int("united.count.deleted", result.deleted),
+		slog.Int("united.count.skipped", result.skipped),
 		slog.Int("united.count.failed", result.failed),
 		slog.Int64("united.duration_ms", time.Since(start).Milliseconds()),
 	)
@@ -156,6 +170,10 @@ func scanOrphans(
 		return result, 0
 	}
 
+	if orphanAfterCommittedSet != nil {
+		orphanAfterCommittedSet()
+	}
+
 	candidates := orphanCandidates(objects, committed, orphanCutoff(clock))
 	result.candidates = len(candidates)
 
@@ -166,7 +184,9 @@ func scanOrphans(
 		return result, threshold
 	}
 
-	result.deleted, result.failed = deleteOrphans(ctx, app, fsys, prefix, candidates, logger)
+	result.deleted, result.failed, result.skipped, result.interrupted = deleteOrphans(
+		ctx, app, fsys, prefix, candidates, logger,
+	)
 
 	return result, threshold
 }
@@ -258,8 +278,9 @@ func committedStateFiles(app core.App, prefix string, pageSize int) (map[string]
 }
 
 // deleteOrphans deletes every candidate, honoring context cancellation between
-// items. A missing object is success, and a version record that appeared after
-// the committed set was built is never deleted.
+// items. A missing object is success, a version record that appeared after the
+// committed set was built is skipped, and a remaining candidate after
+// cancellation is skipped so the counters reconcile with the candidate count.
 func deleteOrphans(
 	ctx context.Context,
 	app core.App,
@@ -267,11 +288,15 @@ func deleteOrphans(
 	prefix string,
 	candidates []string,
 	logger *slog.Logger,
-) (int, int) {
-	deleted, failed := 0, 0
+) (int, int, int, bool) {
+	deleted, failed, skipped := 0, 0, 0
+	interrupted := false
 
-	for _, key := range candidates {
+	for index, key := range candidates {
 		if ctx.Err() != nil {
+			skipped += len(candidates) - index
+			interrupted = true
+
 			break
 		}
 
@@ -287,6 +312,8 @@ func deleteOrphans(
 		}
 
 		if committed {
+			skipped++
+
 			continue
 		}
 
@@ -305,7 +332,7 @@ func deleteOrphans(
 		}
 	}
 
-	return deleted, failed
+	return deleted, failed, skipped, interrupted
 }
 
 // versionFileCommitted reports whether the key is still the stored file of its

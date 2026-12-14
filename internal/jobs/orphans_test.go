@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	pbtests "github.com/pocketbase/pocketbase/tests"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
@@ -198,6 +199,44 @@ func (f *orphanFixture) ageLocal(key string, modTime time.Time) {
 	}
 }
 
+// commitVersionAt saves a state_versions record with a chosen ID, then points
+// its file field at an existing object so collectionID/recordID/filename is
+// committed. The raw update only simulates the race fixture; PocketBase
+// randomizes uploaded filenames, so a normal Save cannot produce this state.
+func (f *orphanFixture) commitVersionAt(recordID, stateID, filename string) {
+	f.t.Helper()
+
+	collection, err := f.app.FindCollectionByNameOrId("state_versions")
+	if err != nil {
+		f.t.Fatalf("find state_versions collection: %v", err)
+	}
+
+	body := "mid-run-envelope"
+
+	file, err := filesystem.NewFileFromBytes([]byte(body), filename)
+	if err != nil {
+		f.t.Fatalf("build committed file: %v", err)
+	}
+
+	record := core.NewRecord(collection)
+	record.Id = recordID
+	record.Set("logical_state", stateID)
+	record.Set("file", file)
+	record.Set("plaintext_bytes", int64(len(body)))
+	record.Set("sha256", strings.Repeat("b", 64))
+
+	if err := f.app.Save(record); err != nil {
+		f.t.Fatalf("save mid-run version: %v", err)
+	}
+
+	if _, err := f.app.DB().
+		NewQuery("UPDATE state_versions SET file = {:file} WHERE id = {:id}").
+		Bind(dbx.Params{"file": filename, "id": recordID}).
+		Execute(); err != nil {
+		f.t.Fatalf("point mid-run version at %q: %v", filename, err)
+	}
+}
+
 // exists reports whether a storage key is present.
 func (f *orphanFixture) exists(key string) bool {
 	f.t.Helper()
@@ -244,6 +283,7 @@ type orphanEvent struct {
 	Listed     int    `json:"united.count.listed"`
 	Candidates int    `json:"united.count.candidates"`
 	Deleted    int    `json:"united.count.deleted"`
+	Skipped    int    `json:"united.count.skipped"`
 	Failed     int    `json:"united.count.failed"`
 	Threshold  int    `json:"united.threshold"`
 	RecordID   string `json:"united.record.id"`
@@ -598,6 +638,104 @@ func TestForcedCleanup(t *testing.T) {
 	}
 }
 
+// TestOrphanMissingAppLogs proves a missing app dependency is visible instead
+// of a silent return.
+func TestOrphanMissingAppLogs(t *testing.T) {
+	f := newOrphanFixture(t)
+
+	deps := f.deps
+	deps.App = nil
+
+	jobs.RunOrphanReconciliation(context.Background(), deps, false)
+
+	if !strings.Contains(f.logs.String(), "app dependency is missing") {
+		t.Error("missing app dependency was not logged")
+	}
+
+	if runs := f.runs(); len(runs) != 0 {
+		t.Errorf("orphan run events = %d, want 0", len(runs))
+	}
+}
+
+// TestOrphanInterruptedReportsPartial proves a canceled run reports partial,
+// counts the remaining candidates as skipped, and never claims success.
+func TestOrphanInterruptedReportsPartial(t *testing.T) {
+	f := newOrphanFixture(t)
+	f.seedCandidates(3)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	restore := jobs.SetOrphanBeforeDeleteForTest(func(string) { cancel() })
+	t.Cleanup(restore)
+
+	jobs.RunOrphanReconciliation(ctx, f.deps, false)
+
+	summary := f.summary()
+	if summary.Outcome != "partial" {
+		t.Errorf("outcome = %q, want %q", summary.Outcome, "partial")
+	}
+
+	if summary.Candidates != 3 || summary.Deleted != 1 || summary.Skipped != 2 || summary.Failed != 0 {
+		t.Errorf("summary = %+v, want candidates 3, deleted 1, skipped 2, failed 0", summary)
+	}
+
+	if summary.Deleted+summary.Skipped+summary.Failed != summary.Candidates {
+		t.Errorf("deleted+skipped+failed = %d, want candidates %d",
+			summary.Deleted+summary.Skipped+summary.Failed, summary.Candidates)
+	}
+}
+
+// TestOrphanCommittedMidRunSkipped proves a candidate that becomes committed
+// after the committed set is built is skipped and reported, not deleted.
+func TestOrphanCommittedMidRunSkipped(t *testing.T) {
+	f := newOrphanFixture(t)
+	f.publish("prod", `{"version":4}`)
+
+	logical, err := f.app.FindFirstRecordByFilter("logical_states", "")
+	if err != nil {
+		t.Fatalf("find logical state: %v", err)
+	}
+
+	const recordID = "committedltr001"
+
+	candidate := f.createOrphan(recordID, "state.json")
+	f.ageLocal(candidate, orphanBaseTime.Add(-48*time.Hour))
+
+	committed := false
+
+	restore := jobs.SetOrphanAfterCommittedSetForTest(func() {
+		if committed {
+			return
+		}
+
+		committed = true
+
+		f.commitVersionAt(recordID, logical.Id, "state.json")
+	})
+	t.Cleanup(restore)
+
+	f.run(false)
+
+	summary := f.summary()
+	if summary.Candidates != 1 || summary.Skipped != 1 || summary.Deleted != 0 || summary.Failed != 0 {
+		t.Errorf("summary = %+v, want candidates 1, skipped 1, deleted 0, failed 0", summary)
+	}
+
+	if summary.Outcome != "success" {
+		t.Errorf("outcome = %q, want %q", summary.Outcome, "success")
+	}
+
+	if !f.exists(candidate) {
+		t.Error("candidate that became committed mid-run was deleted")
+	}
+
+	if summary.Deleted+summary.Skipped+summary.Failed != summary.Candidates {
+		t.Errorf("deleted+skipped+failed = %d, want candidates %d",
+			summary.Deleted+summary.Skipped+summary.Failed, summary.Candidates)
+	}
+}
+
 // TestOrphanLocalAndS3 runs the same orphan-versus-committed scenario on local
 // storage and, when one is configured and reachable, on LocalStack S3.
 func TestOrphanLocalAndS3(t *testing.T) {
@@ -621,6 +759,10 @@ func TestOrphanLocalAndS3(t *testing.T) {
 	t.Run("s3", func(t *testing.T) {
 		cfg, ok := localstackS3(t)
 		if !ok {
+			if strings.EqualFold(os.Getenv("UNITED_TEST_S3_REQUIRED"), "true") {
+				t.Fatal("S3 backend is required by UNITED_TEST_S3_REQUIRED=true but is not available")
+			}
+
 			t.Skip("S3 backend is not available; set UNITED_TEST_S3_ENDPOINT and start LocalStack to run this subtest")
 		}
 
